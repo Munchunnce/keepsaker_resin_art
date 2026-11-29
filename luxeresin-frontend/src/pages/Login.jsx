@@ -95,9 +95,9 @@ const Login = () => {
                             <label className="block text-[10px] font-black uppercase tracking-[0.2em] text-gray-300 group-focus-within/input:text-[#D4AF37] transition-colors drop-shadow-md">
                                 Password
                             </label>
-                            <a href="#" className="text-[10px] font-bold text-gray-400 hover:text-[#D4AF37] transition-colors uppercase tracking-widest">
+                            <Link href="/forgot-password" className="text-[10px] font-bold text-gray-400 hover:text-[#D4AF37] transition-colors uppercase tracking-widest">
                                 Forgot password?
-                            </a>
+                            </Link>
                         </div>
                         <input
                             type="password"
