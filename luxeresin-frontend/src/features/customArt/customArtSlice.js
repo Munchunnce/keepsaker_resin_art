@@ -1,5 +1,6 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import axiosInstance from '../../services/axiosInstance';
+import { logoutUser } from '../auth/authSlice';
 
 // 1. Customer Request Bheje
 export const submitCustomRequest = createAsyncThunk(
@@ -7,7 +8,7 @@ export const submitCustomRequest = createAsyncThunk(
     async (formData, { rejectWithValue }) => {
         try {
             const response = await axiosInstance.post('/custom-art', formData);
-            return response.data.data;
+            return response.data?.data;
         } catch (error) {
             return rejectWithValue(error.response?.data?.message || 'Failed to submit request');
         }
@@ -20,20 +21,20 @@ export const fetchMyCustomRequests = createAsyncThunk(
     async (_, { rejectWithValue }) => {
         try {
             const response = await axiosInstance.get('/custom-art/my-requests');
-            return response.data.data;
+            return response.data?.data;
         } catch (error) {
             return rejectWithValue(error.response?.data?.message || 'Failed to fetch your requests');
         }
     }
 );
 
-//  UPDATED: Customer Address + UTR Number ke sath Quote Accept Karega
+// 3. Customer Address + UTR Number ke sath Quote Accept Karega
 export const acceptCustomArtQuote = createAsyncThunk(
     'customArt/acceptQuote',
     async ({ id, paymentData }, { rejectWithValue }) => {
         try {
             const response = await axiosInstance.put(`/custom-art/${id}/accept`, paymentData);
-            return response.data.data;
+            return response.data?.data;
         } catch (error) {
             return rejectWithValue(error.response?.data?.message || 'Failed to confirm order');
         }
@@ -46,7 +47,7 @@ export const fetchAdminCustomRequests = createAsyncThunk(
     async (_, { rejectWithValue }) => {
         try {
             const response = await axiosInstance.get('/admin/custom-art');
-            return response.data.data;
+            return response.data?.data;
         } catch (error) {
             return rejectWithValue(error.response?.data?.message || 'Failed to fetch requests');
         }
@@ -59,65 +60,136 @@ export const updateAdminCustomRequest = createAsyncThunk(
     async ({ id, updateData }, { rejectWithValue }) => {
         try {
             const response = await axiosInstance.put(`/admin/custom-art/${id}`, updateData);
-            return response.data.data;
+            return response.data?.data;
         } catch (error) {
             return rejectWithValue(error.response?.data?.message || 'Failed to update request');
         }
     }
 );
 
+// Shared helper: Logout par sirf browser ki temporary Redux memory saaf karega (DB safe rahega)
+const resetCustomArtState = (state) => {
+    state.requests = [];
+    state.myRequests = [];
+    state.loading = false;
+    state.error = null;
+    state.adminError = null;
+};
+
 const customArtSlice = createSlice({
     name: 'customArt',
     initialState: {
-        requests: [], 
-        myRequests: [], 
+        requests: [],
+        myRequests: [],
         loading: false,
         error: null,
+        adminError: null,
     },
     reducers: {
         clearCustomArtError: (state) => {
             state.error = null;
-        }
+            state.adminError = null;
+        },
     },
     extraReducers: (builder) => {
         builder
-            .addCase(submitCustomRequest.pending, (state) => { state.loading = true; state.error = null; })
+            // 1. Submit Custom Request (Customer)
+            .addCase(submitCustomRequest.pending, (state) => {
+                state.loading = true;
+                state.error = null;
+            })
             .addCase(submitCustomRequest.fulfilled, (state, action) => {
                 state.loading = false;
-                state.requests.unshift(action.payload); 
-                state.myRequests.unshift(action.payload);
+                state.error = null;
+                const created = action.payload;
+                if (!created?._id) return;
+
+                if (!state.myRequests.some((req) => req._id === created._id)) {
+                    state.myRequests.unshift(created);
+                }
+                if (!state.requests.some((req) => req._id === created._id)) {
+                    state.requests.unshift(created);
+                }
             })
-            .addCase(submitCustomRequest.rejected, (state, action) => { state.loading = false; state.error = action.payload; })
-            
-            .addCase(fetchMyCustomRequests.pending, (state) => { state.loading = true; state.error = null; })
+            .addCase(submitCustomRequest.rejected, (state, action) => {
+                state.loading = false;
+                state.error = action.payload;
+            })
+
+            // 2. Fetch My Requests (Customer)
+            .addCase(fetchMyCustomRequests.pending, (state) => {
+                state.loading = true;
+                state.error = null;
+            })
             .addCase(fetchMyCustomRequests.fulfilled, (state, action) => {
                 state.loading = false;
-                state.myRequests = action.payload; 
+                state.error = null;
+                state.myRequests = Array.isArray(action.payload) ? action.payload : [];
             })
-            .addCase(fetchMyCustomRequests.rejected, (state, action) => { state.loading = false; state.error = action.payload; })
+            .addCase(fetchMyCustomRequests.rejected, (state, action) => {
+                state.loading = false;
+                state.error = action.payload;
+            })
 
-            //  Accept Quote handle karein (UI turant update hoga)
+            // 3. Accept Quote (Customer — list ko bina flash kiye update + sync)
             .addCase(acceptCustomArtQuote.fulfilled, (state, action) => {
-                const index = state.myRequests.findIndex(req => req._id === action.payload._id);
-                if (index !== -1) {
-                    state.myRequests[index] = action.payload; 
+                state.error = null;
+                const updated = action.payload;
+                if (!updated?._id) return;
+
+                const myIndex = state.myRequests.findIndex((req) => req._id === updated._id);
+                if (myIndex !== -1) {
+                    state.myRequests[myIndex] = updated;
+                }
+
+                const adminIndex = state.requests.findIndex((req) => req._id === updated._id);
+                if (adminIndex !== -1) {
+                    state.requests[adminIndex] = updated;
                 }
             })
+            .addCase(acceptCustomArtQuote.rejected, (state, action) => {
+                state.error = action.payload;
+            })
 
-            .addCase(fetchAdminCustomRequests.pending, (state) => { state.loading = true; state.error = null; })
+            // 4. Fetch All Requests (Admin — alag adminError)
+            .addCase(fetchAdminCustomRequests.pending, (state) => {
+                state.loading = true;
+                state.adminError = null;
+            })
             .addCase(fetchAdminCustomRequests.fulfilled, (state, action) => {
                 state.loading = false;
-                state.requests = action.payload;
+                state.adminError = null;
+                state.requests = Array.isArray(action.payload) ? action.payload : [];
             })
-            .addCase(fetchAdminCustomRequests.rejected, (state, action) => { state.loading = false; state.error = action.payload; })
-            
+            .addCase(fetchAdminCustomRequests.rejected, (state, action) => {
+                state.loading = false;
+                state.adminError = action.payload;
+            })
+
+            // 5. Update Request (Admin — dono lists sync + alag adminError)
             .addCase(updateAdminCustomRequest.fulfilled, (state, action) => {
-                const index = state.requests.findIndex(req => req._id === action.payload._id);
-                if (index !== -1) {
-                    state.requests[index] = action.payload; 
+                state.adminError = null;
+                const updated = action.payload;
+                if (!updated?._id) return;
+
+                const adminIndex = state.requests.findIndex((req) => req._id === updated._id);
+                if (adminIndex !== -1) {
+                    state.requests[adminIndex] = updated;
                 }
-            });
-    }
+
+                const myIndex = state.myRequests.findIndex((req) => req._id === updated._id);
+                if (myIndex !== -1) {
+                    state.myRequests[myIndex] = updated;
+                }
+            })
+            .addCase(updateAdminCustomRequest.rejected, (state, action) => {
+                state.adminError = action.payload;
+            })
+
+            // 6. Logout Auto-Cleanup
+            .addCase(logoutUser.fulfilled, resetCustomArtState)
+            .addCase(logoutUser.rejected, resetCustomArtState);
+    },
 });
 
 export const { clearCustomArtError } = customArtSlice.actions;
