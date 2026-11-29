@@ -11,7 +11,7 @@ import {
 const AdminCategories = () => {
     const dispatch = useDispatch();
     const fileInputRef = useRef(null);
-    const { items: categories, loading, submitting } = useSelector((state) => state.category || {});
+    const { items: categories = [], loading, submitting } = useSelector((state) => state.category || {});
 
     const [editingId, setEditingId] = useState(null);
     const [name, setName] = useState('');

@@ -101,7 +101,7 @@ const AdminProducts = () => {
 
                                     {/* STOCK STATUS */}
                                     <td className="px-6 py-5">
-                                        {(product.stock ?? 1) > 0 ? (
+                                        {product.inStock !== false && (product.stock ?? 1) > 0 ? (
                                             <span className="px-3 py-1 bg-green-500/10 text-green-400 border border-green-500/20 rounded-sm text-[10px] font-black uppercase tracking-wider">
                                                 In Stock ({product.stock || 'Available'})
                                             </span>
