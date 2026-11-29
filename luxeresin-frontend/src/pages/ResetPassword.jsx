@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { useEffect, useState } from 'react';
+import { useForm, useWatch } from 'react-hook-form';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import toast, { Toaster } from 'react-hot-toast';
 import axiosInstance, { clearAccessToken } from '../services/axiosInstance';
@@ -43,25 +43,33 @@ const EyeIcon = ({ visible }) =>
 const ResetPassword = () => {
     const { token } = useParams();
     const navigate = useNavigate();
+    const cleanToken = String(token || '').trim();
 
     const {
         register,
         handleSubmit,
-        watch,
+        control,
         formState: { errors, isSubmitting },
-    } = useForm();
+    } = useForm({
+        defaultValues: {
+            password: '',
+            confirmPassword: '',
+        },
+    });
 
     const [mounted, setMounted] = useState(false);
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirmPassword, setShowConfirmPassword] = useState(false);
     const [resetSuccess, setResetSuccess] = useState(false);
-    const [tokenInvalid, setTokenInvalid] = useState(!TOKEN_HEX_REGEX.test(String(token || '').trim()));
+    const [invalidatedToken, setInvalidatedToken] = useState(null);
     const [redirectSeconds, setRedirectSeconds] = useState(3);
 
-    const passwordValue = watch('password', '');
-    const confirmPasswordValue = watch('confirmPassword', '');
+    // React Compiler compatible live field watchers
+    const passwordValue = useWatch({ control, name: 'password' }) || '';
+    const confirmPasswordValue = useWatch({ control, name: 'confirmPassword' }) || '';
 
-    const strength = useMemo(() => getPasswordStrength(passwordValue), [passwordValue]);
+    const tokenInvalid = !TOKEN_HEX_REGEX.test(cleanToken) || invalidatedToken === cleanToken;
+    const strength = getPasswordStrength(passwordValue);
     const passwordsMatch =
         Boolean(passwordValue) && Boolean(confirmPasswordValue) && passwordValue === confirmPasswordValue;
 
@@ -70,11 +78,6 @@ const ResetPassword = () => {
         const frameId = requestAnimationFrame(() => setMounted(true));
         return () => cancelAnimationFrame(frameId);
     }, []);
-
-    // Sync token format validity if URL param changes
-    useEffect(() => {
-        setTokenInvalid(!TOKEN_HEX_REGEX.test(String(token || '').trim()));
-    }, [token]);
 
     // Auto-redirect countdown after successful password reset
     useEffect(() => {
@@ -91,7 +94,6 @@ const ResetPassword = () => {
 
     const onSubmit = async (data) => {
         try {
-            const cleanToken = String(token || '').trim();
             const response = await axiosInstance.post(`/reset-password/${cleanToken}`, {
                 password: data.password,
                 confirmPassword: data.confirmPassword,
@@ -106,7 +108,7 @@ const ResetPassword = () => {
                 error.response?.data?.message || 'Unable to reset password. Please try again.';
 
             if (status === 400 && /expired|invalid/i.test(errorMsg)) {
-                setTokenInvalid(true);
+                setInvalidatedToken(cleanToken);
             }
             toast.error(errorMsg);
         }
@@ -336,8 +338,8 @@ const ResetPassword = () => {
                                         placeholder="Re-enter new password"
                                         {...register('confirmPassword', {
                                             required: 'Please confirm your new password',
-                                            validate: (val) =>
-                                                val === passwordValue || 'Passwords do not match',
+                                            validate: (val, formValues) =>
+                                                val === formValues.password || 'Passwords do not match',
                                         })}
                                     />
                                     <button
