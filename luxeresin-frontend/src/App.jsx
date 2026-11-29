@@ -29,6 +29,8 @@ import CategoryShowcase from './components/categoryShowcase/CategoryShowcase.jsx
 import CustomArtRequest from './pages/CustomArtRequest.jsx';
 import AdminCustomRequests from './pages/admin/AdminCustomRequests.jsx';
 import AdminCategories from './pages/admin/AdminCategories.jsx';
+import ForgotPassword from './pages/ForgotPassword.jsx';
+import ResetPassword from './pages/ResetPassword.jsx';
 
 // Har route change par page ko automatically top par scroll karega
 const ScrollToTop = () => {
@@ -92,6 +94,8 @@ function App() {
                 <Route path="/about" element={<About />} />
                 <Route path="/login" element={<Login />} />
                 <Route path="/register" element={<Register />} />
+                <Route path="/forgot-password" element={<ForgotPassword />} />
+                <Route path="/reset-password/:token" element={<ResetPassword />} />
 
                 {/* 🔒 PROTECTED ROUTES (Sirf logged-in users ke liye) */}
                 <Route element={<ProtectedRoute />}>
