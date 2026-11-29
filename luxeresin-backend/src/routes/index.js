@@ -1,10 +1,12 @@
 import express from "express";
 import multer from "multer";
-import { loginController, registerController, userController, refreshController, categoryController, productController, cartController, orderController, couponController, customArtController, paymentController } from "../controllers/index.js";
+import { loginController, registerController, userController, refreshController, passwordController, categoryController, productController, cartController, orderController, couponController, customArtController, paymentController } from "../controllers/index.js";
 import auth from "../middlewares/auth.js";
 import admin from "../middlewares/admin.js";
 import reviewController from "../controllers/product/reviewController.js";
 import dashboardController from "../controllers/admin/dashboardController.js";
+import { forgotPasswordLimiter, resetPasswordLimiter } from "../middlewares/rateLimiter.js";
+
 
 const router = express.Router();
 
@@ -22,6 +24,9 @@ router.post('/logout', auth, loginController.logout);
 
 // --- Admin Dashboard Route ---
 router.get('/admin/dashboard', [auth, admin], dashboardController.getDashboardStats);
+// --- Auth Routes ---
+router.post('/forgot-password', forgotPasswordLimiter, passwordController.forgotPassword);
+router.post('/reset-password/:token', resetPasswordLimiter, passwordController.resetPassword);
 
 // --- Category Routes ---
 // router.post('/categories', auth, admin, categoryController.store);

@@ -14,7 +14,8 @@ export const {
     CLOUDINARY_API_SECRET,
     ADMIN_EMAIL,
     SMTP_MAIL,
-    SMTP_PASSWORD
+    SMTP_PASSWORD,
+    CLIENT_URL,
 } = process.env;
 
 

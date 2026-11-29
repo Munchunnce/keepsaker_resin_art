@@ -38,7 +38,18 @@ const userSchema = new mongoose.Schema(
         streetAddress: { type: String },
         city: { type: String },
         state: { type: String }
-    }
+    },
+    // --- FORGOT PASSWORD FIELDS (Production Security) ---
+    resetPasswordToken: {
+      type: String,
+      select: false, // Kabhi bhi /me ya normal user queries mein leak nahi hoga
+      index: true,
+      sparse: true, // Sirf active reset tokens index honge, DB light rahega
+    },
+    resetPasswordExpires: {
+      type: Date,
+      select: false,
+    },
   },
   {
     timestamps: true, // Automatically createdAt aur updatedAt manage karega
