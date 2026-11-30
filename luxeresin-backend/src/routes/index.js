@@ -86,11 +86,14 @@ router.delete('/categories/:id', auth, admin, categoryController.destroy);
 // POST: Customer apni photo aur detail submit karega
 router.post('/custom-art', auth, upload.single('image'), customArtController.submitRequest);
 
-// Customer apni khud ki requests fetch karega (Yahan 'auth' lagaya hai)
+// GET: Customer apni khud ki requests fetch karega
 router.get('/custom-art/my-requests', auth, customArtController.getMyRequests);
 
-// Customer Quote Accept Karega (Auth required, but admin nahi)
-router.put('/custom-art/:id/accept', auth, customArtController.acceptQuote);
+// POST: Customer 100% Full Prepaid Razorpay Order create karega (Purane /accept ki jagah)
+router.post('/custom-art/:id/create-payment', auth, customArtController.createRazorpayOrder);
+
+// POST: Razorpay HMAC Signature verify karke order confirm karega
+router.post('/custom-art/:id/verify-payment', auth, customArtController.verifyRazorpayPayment);
 
 // GET: Admin saari requests check karega
 router.get('/admin/custom-art', auth, admin, customArtController.getAllRequests);

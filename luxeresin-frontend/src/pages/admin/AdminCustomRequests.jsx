@@ -3,42 +3,44 @@ import { useDispatch, useSelector } from 'react-redux';
 import { fetchAdminCustomRequests, updateAdminCustomRequest } from '../../features/customArt/customArtSlice';
 import toast from 'react-hot-toast';
 
-// Individual Card Component (Bina extra useEffect ke)
 const BespokeRequestCard = ({ req, onUpdate }) => {
     const [status, setStatus] = useState(req.status || 'PENDING');
     const [estimatedPrice, setEstimatedPrice] = useState(req.estimatedPrice || '');
     const [adminNotes, setAdminNotes] = useState(req.adminNotes || '');
     const [updating, setUpdating] = useState(false);
 
+    const isPaid = req.paymentStatus === 'COMPLETED' || req.status === 'PAID';
+    const isLegacyAdvance = req.status === 'ADVANCE_PAID' && !isPaid;
+    const paidAmount = Number(req.amountPaid || req.advancePaid || 0);
+    const paymentRef = req.razorpayPaymentId || req.utrNumber;
+
     const handleSave = async (e) => {
         e.preventDefault();
         setUpdating(true);
         await onUpdate(req._id, {
             status,
-            estimatedPrice: Number(estimatedPrice) || 0,
+            estimatedPrice: isPaid ? req.estimatedPrice : (Number(estimatedPrice) || 0),
             adminNotes
         });
         setUpdating(false);
     };
 
-    const balanceAmount = (req.estimatedPrice || 0) - (req.advancePaid || 0);
-
     return (
         <div className="bg-[#0a0a0a] border border-white/10 rounded-2xl p-6 sm:p-8 shadow-xl hover:border-[#D4AF37]/30 transition-all">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-                
-                {/* 1. LEFT: REFERENCE IMAGE & CUSTOMER INFO (4 Cols) */}
+
+                {/* 1. LEFT: REFERENCE IMAGE & CUSTOMER INFO */}
                 <div className="lg:col-span-4 flex flex-col justify-between">
                     <div>
                         <div className="w-full aspect-square rounded-xl overflow-hidden border border-white/10 bg-[#111] mb-4 relative group">
-                            <img 
-                                src={req.referenceImage} 
-                                alt={req.theme} 
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" 
+                            <img
+                                src={req.referenceImage}
+                                alt={req.theme}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                             />
-                            <a 
-                                href={req.referenceImage} 
-                                target="_blank" 
+                            <a
+                                href={req.referenceImage}
+                                target="_blank"
                                 rel="noreferrer"
                                 className="absolute bottom-3 right-3 bg-black/80 text-[#D4AF37] text-[10px] font-black uppercase tracking-widest px-3 py-1.5 rounded border border-[#D4AF37]/30 hover:bg-[#D4AF37] hover:text-black transition-colors"
                             >
@@ -57,7 +59,7 @@ const BespokeRequestCard = ({ req, onUpdate }) => {
                     </div>
                 </div>
 
-                {/* 2. MIDDLE: ART SPECS + UPI UTR & SHIPPING ADDRESS (4 Cols) */}
+                {/* 2. MIDDLE: ART SPECS + RAZORPAY PAYMENT PROOF & SHIPPING ADDRESS */}
                 <div className="lg:col-span-4 flex flex-col justify-between space-y-6">
                     <div>
                         <div className="flex items-center justify-between border-b border-white/10 pb-3 mb-4">
@@ -66,13 +68,13 @@ const BespokeRequestCard = ({ req, onUpdate }) => {
                                 <h3 className="text-xl font-black text-white tracking-tight">{req.shape} Frame</h3>
                             </div>
                             <span className={`px-3 py-1 text-[10px] font-black uppercase tracking-widest rounded border ${
-                                req.status === 'ADVANCE_PAID' 
-                                    ? 'bg-green-500/10 text-green-400 border-green-500/30' 
+                                isPaid || isLegacyAdvance
+                                    ? 'bg-green-500/10 text-green-400 border-green-500/30'
                                     : req.status === 'ACCEPTED'
                                     ? 'bg-[#D4AF37]/10 text-[#D4AF37] border-[#D4AF37]/30'
                                     : 'bg-white/5 text-gray-300 border-white/10'
                             }`}>
-                                {req.status?.replace('_', ' ')}
+                                {req.status?.replace(/_/g, ' ')}
                             </span>
                         </div>
 
@@ -92,32 +94,36 @@ const BespokeRequestCard = ({ req, onUpdate }) => {
                             <p className="text-xs text-gray-300 leading-relaxed">{req.description}</p>
                         </div>
 
-                        {/* UPI PAYMENT & UTR PROOF BOX */}
-                        {req.utrNumber ? (
+                        {/* RAZORPAY FULL PAYMENT PROOF BOX */}
+                        {isPaid || paymentRef ? (
                             <div className="bg-green-950/20 border border-green-500/30 rounded-xl p-4 mb-4">
                                 <div className="flex items-center justify-between mb-2">
                                     <span className="text-[10px] font-black uppercase tracking-[0.2em] text-green-400">
-                                        ✅ 50% Advance Paid (UPI)
+                                        {isPaid ? '✅ 100% Full Paid (Razorpay)' : '✅ Legacy Advance Paid'}
                                     </span>
                                     <span className="text-sm font-black text-white">
-                                        ₹{req.advancePaid?.toLocaleString('en-IN')}
+                                        ₹{paidAmount.toLocaleString('en-IN')}
                                     </span>
                                 </div>
-                                <div className="bg-black/60 p-2.5 rounded border border-green-500/20 flex items-center justify-between">
-                                    <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">UTR / Ref No:</span>
-                                    <span className="text-xs font-mono font-black text-[#D4AF37] tracking-widest select-all">
-                                        {req.utrNumber}
-                                    </span>
-                                </div>
+                                {paymentRef && (
+                                    <div className="bg-black/60 p-2.5 rounded border border-green-500/20 flex items-center justify-between gap-2">
+                                        <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider">Payment ID:</span>
+                                        <span className="text-xs font-mono font-black text-[#D4AF37] tracking-wider select-all truncate">
+                                            {paymentRef}
+                                        </span>
+                                    </div>
+                                )}
                                 <p className="text-[10px] text-gray-400 font-bold mt-2 flex justify-between">
                                     <span>Remaining Balance:</span>
-                                    <span className="text-white">₹{balanceAmount.toLocaleString('en-IN')}</span>
+                                    <span className="text-emerald-400">
+                                        ₹{Math.max(0, (Number(req.estimatedPrice) || 0) - paidAmount).toLocaleString('en-IN')}
+                                    </span>
                                 </p>
                             </div>
                         ) : (
                             <div className="bg-[#111] border border-white/5 rounded-xl p-3.5 mb-4 text-center">
                                 <p className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">
-                                    ⏳ No Advance Payment / UTR Submitted Yet
+                                    ⏳ Awaiting 100% Razorpay Payment
                                 </p>
                             </div>
                         )}
@@ -138,7 +144,7 @@ const BespokeRequestCard = ({ req, onUpdate }) => {
                     </div>
                 </div>
 
-                {/* 3. RIGHT: ADMIN QUOTATION & STATUS FORM (4 Cols) */}
+                {/* 3. RIGHT: ADMIN QUOTATION & STATUS FORM */}
                 <div className="lg:col-span-4 bg-[#111111] p-5 rounded-xl border border-white/5 flex flex-col justify-between">
                     <form onSubmit={handleSave} className="space-y-4">
                         <h4 className="text-xs font-black uppercase tracking-[0.2em] text-[#D4AF37] border-b border-white/10 pb-3">
@@ -156,30 +162,32 @@ const BespokeRequestCard = ({ req, onUpdate }) => {
                             >
                                 <option value="PENDING">Pending (Need to Review)</option>
                                 <option value="REVIEWING">Reviewing</option>
-                                <option value="ACCEPTED">Accepted (Waiting for Payment)</option>
-                                <option value="ADVANCE_PAID">Advance Paid (Verify UTR)</option>
+                                <option value="ACCEPTED">Accepted (Awaiting 100% Payment)</option>
+                                <option value="PAID">Full Paid (Razorpay Verified)</option>
                                 <option value="IN_MAKING">In Making (Work Started)</option>
                                 <option value="SHIPPED">Shipped</option>
                                 <option value="DELIVERED">Delivered</option>
+                                <option value="REJECTED">Rejected</option>
                             </select>
                         </div>
 
                         <div>
                             <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 block mb-1.5">
-                                Estimated Price (₹)
+                                Full Quotation Price (₹) {isPaid && '— Locked'}
                             </label>
                             <input
                                 type="number"
                                 placeholder="e.g. 5000"
                                 value={estimatedPrice}
+                                disabled={isPaid}
                                 onChange={(e) => setEstimatedPrice(e.target.value)}
-                                className="w-full bg-[#050505] border border-white/15 focus:border-[#D4AF37] rounded-lg px-3.5 py-2.5 text-sm font-black text-[#D4AF37] outline-none"
+                                className="w-full bg-[#050505] border border-white/15 focus:border-[#D4AF37] rounded-lg px-3.5 py-2.5 text-sm font-black text-[#D4AF37] outline-none disabled:opacity-50"
                             />
                         </div>
 
                         <div>
                             <label className="text-[10px] font-black uppercase tracking-widest text-gray-400 block mb-1.5">
-                                Internal Notes / Tracking ID
+                                Studio Notes / Tracking ID
                             </label>
                             <textarea
                                 rows="3"
@@ -187,7 +195,7 @@ const BespokeRequestCard = ({ req, onUpdate }) => {
                                 value={adminNotes}
                                 onChange={(e) => setAdminNotes(e.target.value)}
                                 className="w-full bg-[#050505] border border-white/15 focus:border-[#D4AF37] rounded-lg p-3 text-xs text-white outline-none"
-                            ></textarea>
+                            />
                         </div>
 
                         <button
@@ -207,7 +215,7 @@ const BespokeRequestCard = ({ req, onUpdate }) => {
 
 const AdminCustomRequests = () => {
     const dispatch = useDispatch();
-    const { requests, loading, error } = useSelector((state) => state.customArt);
+    const { requests, loading, adminError } = useSelector((state) => state.customArt);
 
     useEffect(() => {
         dispatch(fetchAdminCustomRequests());
@@ -226,8 +234,8 @@ const AdminCustomRequests = () => {
         return <div className="py-20 text-center text-gray-400 font-bold uppercase tracking-widest text-xs">Loading Bespoke Vault...</div>;
     }
 
-    if (error) {
-        return <div className="py-20 text-center text-red-500 font-bold uppercase tracking-widest text-xs">{error}</div>;
+    if (adminError) {
+        return <div className="py-20 text-center text-red-500 font-bold uppercase tracking-widest text-xs">{adminError}</div>;
     }
 
     return (
@@ -251,10 +259,10 @@ const AdminCustomRequests = () => {
             ) : (
                 <div className="space-y-6">
                     {requests.map((req) => (
-                        <BespokeRequestCard 
-                            key={`${req._id}-${req.status}-${req.estimatedPrice}`} 
-                            req={req} 
-                            onUpdate={handleUpdateRequest} 
+                        <BespokeRequestCard
+                            key={`${req._id}-${req.status}-${req.estimatedPrice}-${req.paymentStatus}`}
+                            req={req}
+                            onUpdate={handleUpdateRequest}
                         />
                     ))}
                 </div>

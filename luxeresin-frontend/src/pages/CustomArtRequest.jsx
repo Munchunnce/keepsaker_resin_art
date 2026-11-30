@@ -196,7 +196,7 @@ const CustomArtRequest = () => {
                     {[
                         { step: '01', title: 'Configure & Upload', desc: 'Pick mold shape, size & upload your reference photo.' },
                         { step: '02', title: 'Artist Quote in 24h', desc: 'Our resin specialists review & send an exact price quote.' },
-                        { step: '03', title: '50% Advance & Track Live', desc: 'Approve quote, pay 50% advance & watch live crafting stages.' }
+                        { step: '03', title: '100% Prepaid & Track Live', desc: 'Approve quote, pay securely via Razorpay & watch live crafting stages.' }
                     ].map((item) => (
                         <div
                             key={item.step}

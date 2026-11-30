@@ -1,19 +1,20 @@
 import { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { fetchAllOrders, fetchMyOrders, updateOrderLive } from '../features/order/orderSlice';
-import { fetchMyCustomRequests, acceptCustomArtQuote } from '../features/customArt/customArtSlice';
+import { fetchMyOrders, updateOrderLive } from '../features/order/orderSlice';
+import {
+    fetchMyCustomRequests,
+    createCustomArtPaymentOrder,
+    verifyCustomArtPayment,
+    updateCustomArtLive
+} from '../features/customArt/customArtSlice';
 import { useNavigate } from 'react-router-dom';
 import axiosInstance from '../services/axiosInstance';
 import toast from 'react-hot-toast';
 import { io } from 'socket.io-client';
 
-// YAHAN APNA ASALI PHONEPE / UPI ID DAALEIN
-const MERCHANT_UPI_ID = '9708723622@ybl';
-const MERCHANT_NAME = 'LuxeResin Art';
-
-// BESPOKE PROGRESS STEPS
+// BESPOKE PROGRESS STEPS (100% Prepaid Flow)
 const BESPOKE_STEPS = [
-    { key: 'ADVANCE_PAID', label: 'Advance Paid', icon: '💳' },
+    { key: 'PAID', label: 'Full Paid', icon: '💳' },
     { key: 'IN_MAKING', label: 'In Making', icon: '🎨' },
     { key: 'SHIPPED', label: 'Shipped', icon: '🚚' },
     { key: 'DELIVERED', label: 'Delivered', icon: '✨' }
@@ -33,6 +34,18 @@ const getSocketUrl = () => {
     }
 };
 
+// Dynamic Razorpay SDK Loader
+const loadRazorpayScript = () =>
+    new Promise((resolve) => {
+        if (window.Razorpay) return resolve(true);
+        const script = document.createElement('script');
+        script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+        script.async = true;
+        script.onload = () => resolve(true);
+        script.onerror = () => resolve(false);
+        document.body.appendChild(script);
+    });
+
 const getOrderStatusBadge = (status) => {
     switch (status) {
         case 'DELIVERED':
@@ -51,6 +64,8 @@ const getBespokeStatusBadge = (status) => {
         case 'PENDING':
         case 'REVIEWING':
             return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+        case 'PAID':
+        case 'ADVANCE_PAID':
         case 'DELIVERED':
             return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40';
         case 'REJECTED':
@@ -71,11 +86,9 @@ const MyOrders = () => {
     const [orderToCancel, setOrderToCancel] = useState(null);
     const [cancellingOrderId, setCancellingOrderId] = useState(null);
 
-    // PAYMENT MODAL STATES
+    // RAZORPAY BESPOKE CHECKOUT MODAL STATES
     const [selectedRequest, setSelectedRequest] = useState(null);
-    const [timeLeft, setTimeLeft] = useState(300); // 5 Minutes (300 seconds)
-    const [submittingPayment, setSubmittingPayment] = useState(false);
-    const [utrNumber, setUtrNumber] = useState('');
+    const [processingPayment, setProcessingPayment] = useState(false);
 
     const { user } = useSelector((state) => state.auth);
     const { myOrders = [], loading: ordersLoading, error: ordersError } = useSelector((state) => state.order);
@@ -99,27 +112,10 @@ const MyOrders = () => {
         dispatch(fetchMyCustomRequests());
     }, [dispatch]);
 
-    // 2. LIVE SOCKET.IO MAGIC (User-Scoped — Doosre user ka update leak nahi hoga)
+    // 2. USER-SCOPED LIVE SOCKET.IO (Standard + Bespoke Updates)
     useEffect(() => {
-        dispatch(fetchAllOrders());
-
-        // LIVE SOCKET.IO MAGIC FOR ADMIN DASHBOARD
         const socket = io(getSocketUrl());
 
-        socket.on('connect', () => {
-            console.log('✅ Admin Socket Connected! ID:', socket.id);
-        });
-
-        // 1. Naya order aate hi live notification + refresh
-        socket.on('new-order-placed', (newOrder) => {
-            const shortId = newOrder?._id ? newOrder._id.slice(-6).toUpperCase() : 'NEW';
-            toast.success(`🚨 New Order Alert! #${shortId} placed just now.`, {
-                style: { background: '#0a0a0a', color: '#D4AF37', border: '1px solid #D4AF37' },
-            });
-            dispatch(fetchAllOrders());
-        });
-
-        // 2. Status update sync with Redux
         socket.on('order-status-updated', (updatedOrder) => {
             if (!updatedOrder?._id) return;
 
@@ -128,7 +124,6 @@ const MyOrders = () => {
                     ? updatedOrder.user?._id
                     : updatedOrder.user;
 
-            // Sirf logged-in user ke order par hi update aur toast chalega
             if (currentUserId && orderUserId && String(orderUserId) !== String(currentUserId)) {
                 return;
             }
@@ -136,92 +131,25 @@ const MyOrders = () => {
             dispatch(updateOrderLive(updatedOrder));
         });
 
-        // 3. Customer ke order cancel karte hi Live Red Alert
-        socket.on('order-cancelled-by-customer', (cancelledOrder) => {
-            if (!cancelledOrder?._id) return;
+        socket.on('custom-art-updated', (updatedReq) => {
+            if (!updatedReq?._id) return;
 
-            const shortId = cancelledOrder._id.slice(-6).toUpperCase();
-            const customerName = cancelledOrder.shippingAddress?.fullName || 'Customer';
-            const isPrepaid = cancelledOrder.paymentStatus === 'COMPLETED';
+            const reqUserId =
+                typeof updatedReq.user === 'object'
+                    ? updatedReq.user?._id
+                    : updatedReq.user;
 
-            toast.error(
-                `⚠️ Order #${shortId} cancelled by ${customerName}${isPrepaid ? ' (Prepaid — Refund Needed)' : ''}`,
-                {
-                    id: `admin-cancel-${cancelledOrder._id}`,
-                    duration: 6000,
-                    style: {
-                        background: '#1a0505',
-                        color: '#f87171',
-                        border: '1px solid rgba(239, 68, 68, 0.5)',
-                        fontWeight: 'bold',
-                    },
-                }
-            );
+            if (currentUserId && reqUserId && String(reqUserId) !== String(currentUserId)) {
+                return;
+            }
 
-            dispatch(updateOrderLive(cancelledOrder));
+            dispatch(updateCustomArtLive(updatedReq));
         });
 
         return () => {
             socket.disconnect();
         };
-    }, [dispatch]);
-    // useEffect(() => {
-    //     const socket = io(getSocketUrl());
-
-    //     socket.on('order-status-updated', (updatedOrder) => {
-    //         if (!updatedOrder?._id) return;
-
-    //         const orderUserId =
-    //             typeof updatedOrder.user === 'object'
-    //                 ? updatedOrder.user?._id
-    //                 : updatedOrder.user;
-
-    //         if (currentUserId && orderUserId && String(orderUserId) !== String(currentUserId)) {
-    //             return;
-    //         }
-
-    //         dispatch(updateOrderLive(updatedOrder));
-
-    //         toast.success(
-    //             `Order #${updatedOrder._id.slice(-8).toUpperCase()} updated to ${updatedOrder.orderStatus} ⚡`,
-    //             {
-    //                 id: `order-${updatedOrder._id}-${updatedOrder.orderStatus}`,
-    //                 icon: updatedOrder.orderStatus === 'CANCELLED' ? '⚠️' : '🚀',
-    //                 style: {
-    //                     borderRadius: '10px',
-    //                     background: '#111',
-    //                     color: '#D4AF37',
-    //                     border: '1px solid rgba(212,175,55,0.4)',
-    //                     fontWeight: 'bold'
-    //                 }
-    //             }
-    //         );
-    //     });
-
-    //     return () => {
-    //         socket.disconnect();
-    //     };
-    // }, [dispatch, currentUserId]);
-
-    // 3. DRIFT-FREE 5-MINUTE LIVE COUNTDOWN TIMER (React 19 Safe)
-    useEffect(() => {
-        if (!selectedRequest) return;
-
-        const expiresAt = Date.now() + 300 * 1000;
-
-        const timer = setInterval(() => {
-            const remaining = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
-            setTimeLeft(remaining);
-
-            if (remaining <= 0) {
-                clearInterval(timer);
-                setSelectedRequest(null);
-                toast.error('Payment session expired! Please try again. ⏳');
-            }
-        }, 1000);
-
-        return () => clearInterval(timer);
-    }, [selectedRequest]);
+    }, [dispatch, currentUserId]);
 
     // CUSTOMER ORDER CANCEL HANDLER
     const handleConfirmCancelOrder = async () => {
@@ -250,28 +178,12 @@ const MyOrders = () => {
 
     const handleOpenPaymentModal = (req) => {
         setSelectedRequest(req);
-        setTimeLeft(300);
-        setUtrNumber('');
     };
 
-    const handleCopyUpi = async () => {
-        try {
-            await navigator.clipboard.writeText(MERCHANT_UPI_ID);
-            toast.success('UPI ID copied to clipboard!');
-        } catch {
-            toast.error('Could not copy UPI ID.');
-        }
-    };
-
-    const formatTime = (seconds) => {
-        const mins = Math.floor(seconds / 60);
-        const secs = seconds % 60;
-        return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-    };
-
-    const handleConfirmPayment = async (e) => {
+    // 100% FULL PREPAID RAZORPAY PAYMENT HANDLER
+    const handlePayWithRazorpay = async (e) => {
         e.preventDefault();
-        if (submittingPayment || !selectedRequest) return;
+        if (processingPayment || !selectedRequest) return;
 
         const cleanAddress = {
             fullName: shippingAddress.fullName.trim(),
@@ -290,35 +202,95 @@ const MyOrders = () => {
         if (!/^[0-9]{6}$/.test(cleanAddress.pincode)) {
             return toast.error('Pincode must be exactly 6 digits!');
         }
-        if (!/^[0-9]{12}$/.test(utrNumber.trim())) {
-            return toast.error('Please enter valid 12-digit UPI UTR / Ref number!');
-        }
-
-        const advancePaid = Math.round((Number(selectedRequest.estimatedPrice) || 0) / 2);
 
         try {
-            setSubmittingPayment(true);
-            await dispatch(
-                acceptCustomArtQuote({
+            setProcessingPayment(true);
+
+            const sdkLoaded = await loadRazorpayScript();
+            if (!sdkLoaded) {
+                toast.error('Razorpay SDK failed to load. Please check your internet connection.');
+                setProcessingPayment(false);
+                return;
+            }
+
+            // Step 1: Backend par 100% quote amount lock karke Razorpay Order banayein
+            const orderPayload = await dispatch(
+                createCustomArtPaymentOrder({
                     id: selectedRequest._id,
-                    paymentData: {
-                        shippingAddress: cleanAddress,
-                        utrNumber: utrNumber.trim(),
-                        advancePaid
-                    }
+                    shippingAddress: cleanAddress
                 })
             ).unwrap();
 
-            toast.success('Payment Submitted! 🎉 Your bespoke order is confirmed.');
-            setSelectedRequest(null);
+            const razorpayOrder = orderPayload?.razorpayOrder;
+            const razorpayKey = orderPayload?.keyId || import.meta.env.VITE_RAZORPAY_KEY_ID;
+
+            if (!razorpayOrder?.id || !razorpayKey) {
+                throw new Error('Payment gateway initialization failed.');
+            }
+
+            // Step 2: Razorpay Checkout Popup Open Karein (UPI QR, PhonePe, GPay, Paytm, Cards)
+            const options = {
+                key: razorpayKey,
+                amount: razorpayOrder.amount,
+                currency: razorpayOrder.currency || 'INR',
+                name: 'LuxeResin Art',
+                description: `Bespoke: ${selectedRequest.theme} (${selectedRequest.shape})`,
+                order_id: razorpayOrder.id,
+                prefill: {
+                    name: cleanAddress.fullName,
+                    email: userData?.email || '',
+                    contact: cleanAddress.phone
+                },
+                notes: {
+                    customArtId: selectedRequest._id
+                },
+                theme: {
+                    color: '#D4AF37'
+                },
+                handler: async (response) => {
+                    try {
+                        // Step 3: Server-side HMAC SHA-256 Signature Verify Karein
+                        await dispatch(
+                            verifyCustomArtPayment({
+                                id: selectedRequest._id,
+                                verificationData: {
+                                    razorpay_order_id: response.razorpay_order_id,
+                                    razorpay_payment_id: response.razorpay_payment_id,
+                                    razorpay_signature: response.razorpay_signature
+                                }
+                            })
+                        ).unwrap();
+
+                        toast.success('Full Payment Verified! 🎉 Your bespoke masterpiece is confirmed.');
+                        setSelectedRequest(null);
+                    } catch (verifyErr) {
+                        toast.error(getErrorMessage(verifyErr, 'Payment verification failed. Contact support.'));
+                    } finally {
+                        setProcessingPayment(false);
+                    }
+                },
+                modal: {
+                    ondismiss: () => {
+                        setProcessingPayment(false);
+                        toast('Payment cancelled. You can retry anytime.', { icon: 'ℹ️' });
+                    }
+                }
+            };
+
+            const rzp = new window.Razorpay(options);
+            rzp.on('payment.failed', (failureResp) => {
+                setProcessingPayment(false);
+                toast.error(failureResp?.error?.description || 'Payment failed. Please try again.');
+            });
+            rzp.open();
         } catch (error) {
-            toast.error(getErrorMessage(error, 'Failed to confirm payment'));
-        } finally {
-            setSubmittingPayment(false);
+            setProcessingPayment(false);
+            toast.error(getErrorMessage(error, 'Could not start Razorpay checkout.'));
         }
     };
 
     const getStepIndex = (status) => {
+        if (status === 'ADVANCE_PAID') return 0; // Legacy compatibility
         return BESPOKE_STEPS.findIndex((s) => s.key === status);
     };
 
@@ -337,19 +309,10 @@ const MyOrders = () => {
         );
     }
 
-    const advanceAmount = selectedRequest
-        ? Math.round((Number(selectedRequest.estimatedPrice) || 0) / 2)
-        : 0;
-    const upiUri = selectedRequest
-        ? `upi://pay?pa=${MERCHANT_UPI_ID}&pn=${encodeURIComponent(MERCHANT_NAME)}&am=${advanceAmount}&cu=INR&tn=${encodeURIComponent(`BespokeOrder_${selectedRequest._id.slice(-6)}`)}`
-        : '';
-    const qrCodeUrl = selectedRequest
-        ? `https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(upiUri)}`
-        : '';
+    const fullPayableAmount = selectedRequest ? Number(selectedRequest.estimatedPrice) || 0 : 0;
 
     return (
         <div className="bg-[#050505] min-h-screen py-12 md:py-20 text-gray-300 relative overflow-x-clip">
-            {/* Subtle 3D Ambient Gold Lighting */}
             <div className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-[720px] h-[300px] bg-[#D4AF37]/8 blur-[120px] rounded-full" />
 
             <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
@@ -367,7 +330,6 @@ const MyOrders = () => {
                         </p>
                     </div>
 
-                    {/* 3D Tab Switcher */}
                     <div className="flex w-full md:w-auto bg-[#0c0c0c] p-1.5 rounded-xl border border-white/10 shadow-[inset_0_2px_6px_rgba(0,0,0,0.85)]">
                         <button
                             type="button"
@@ -437,7 +399,6 @@ const MyOrders = () => {
                                         key={order._id}
                                         className="bg-gradient-to-b from-[#0e0e0e] to-[#080808] p-6 sm:p-8 md:p-10 rounded-2xl border border-white/10 border-t-white/20 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.95),0_0_30px_rgba(212,175,55,0.05)] hover:border-[#D4AF37]/35 transition-all duration-300"
                                     >
-                                        {/* CARD TOP BAR */}
                                         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center border-b border-white/10 pb-6 mb-7 gap-4">
                                             <div>
                                                 <p className="text-[10px] font-black text-gray-500 uppercase tracking-[0.25em] mb-1.5">
@@ -470,7 +431,6 @@ const MyOrders = () => {
                                             </div>
                                         </div>
 
-                                        {/* ORDER ITEMS */}
                                         <div className="space-y-4">
                                             {order.orderItems?.map((item, idx) => (
                                                 <div
@@ -524,7 +484,6 @@ const MyOrders = () => {
                                             ))}
                                         </div>
 
-                                        {/* CARD FOOTER: DATE, SHIPPING, CANCEL BUTTON & TOTAL */}
                                         <div className="mt-8 pt-6 border-t border-white/10 flex flex-col sm:flex-row justify-between items-start sm:items-end gap-6">
                                             <div className="space-y-3">
                                                 <div>
@@ -552,7 +511,6 @@ const MyOrders = () => {
                                                     </p>
                                                 )}
 
-                                                {/* CANCEL ORDER BUTTON (Only before SHIPPED) */}
                                                 {canCancel && (
                                                     <div className="pt-1">
                                                         <button
@@ -629,8 +587,12 @@ const MyOrders = () => {
                             safeRequests.map((req) => {
                                 const currentStepIdx = getStepIndex(req.status);
                                 const estimatedPrice = Number(req.estimatedPrice) || 0;
-                                const advancePaid = Number(req.advancePaid) || 0;
-                                const remainingBalance = Math.max(0, estimatedPrice - advancePaid);
+                                const paidTotal = Number(req.amountPaid || req.advancePaid || 0);
+                                const paymentRef = req.razorpayPaymentId || req.utrNumber;
+                                const isFullyPaid =
+                                    req.paymentStatus === 'COMPLETED' ||
+                                    req.status === 'PAID' ||
+                                    (estimatedPrice > 0 && paidTotal >= estimatedPrice);
                                 const statusLabel = (req.status || 'PENDING').replace(/_/g, ' ');
 
                                 return (
@@ -639,7 +601,6 @@ const MyOrders = () => {
                                         className="bg-gradient-to-b from-[#0e0e0e] to-[#080808] p-6 sm:p-8 rounded-2xl border border-white/10 border-t-white/20 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.95),0_0_30px_rgba(212,175,55,0.05)] hover:border-[#D4AF37]/35 flex flex-col gap-8 transition-all duration-300"
                                     >
                                         <div className="flex flex-col md:flex-row gap-8">
-                                            {/* IMAGE COLUMN */}
                                             <div className="w-full md:w-1/3 flex-shrink-0">
                                                 <div className="w-full aspect-square rounded-xl overflow-hidden border border-white/10 mb-4 bg-[#050505]">
                                                     <img
@@ -656,7 +617,6 @@ const MyOrders = () => {
                                                 </p>
                                             </div>
 
-                                            {/* DETAILS COLUMN */}
                                             <div className="w-full md:w-2/3 flex flex-col justify-between">
                                                 <div>
                                                     <div className="flex flex-wrap justify-between items-start gap-3 mb-6">
@@ -697,7 +657,6 @@ const MyOrders = () => {
                                                         </div>
                                                     </div>
 
-                                                    {/* ARTIST NOTE / TRACKING UPDATE */}
                                                     {req.adminNotes && (
                                                         <div className="bg-[#110f09] text-white p-4 rounded-xl border border-[#D4AF37]/30 mb-6 shadow-[0_0_20px_rgba(212,175,55,0.08)]">
                                                             <p className="text-[9px] font-black text-[#D4AF37] uppercase tracking-[0.25em] mb-1">
@@ -710,11 +669,10 @@ const MyOrders = () => {
                                                     )}
                                                 </div>
 
-                                                {/* QUOTATION & PAYMENT BREAKDOWN */}
                                                 <div className="mt-auto border-t border-white/10 pt-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                                                     <div>
                                                         <p className="text-[10px] font-black text-gray-500 uppercase tracking-[0.2em] mb-1">
-                                                            Artist Quotation
+                                                            Artist Quotation (100% Prepaid)
                                                         </p>
                                                         {estimatedPrice > 0 ? (
                                                             <p className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] tracking-tight">
@@ -727,32 +685,32 @@ const MyOrders = () => {
                                                         )}
                                                     </div>
 
-                                                    {/* BUTTON: Opens UPI QR + Address Modal */}
-                                                    {req.status === 'ACCEPTED' && estimatedPrice > 0 && (
+                                                    {/* BUTTON: Opens 100% Prepaid Razorpay Modal */}
+                                                    {req.status === 'ACCEPTED' && estimatedPrice > 0 && !isFullyPaid && (
                                                         <button
                                                             type="button"
                                                             onClick={() => handleOpenPaymentModal(req)}
                                                             className="w-full sm:w-auto px-7 py-4 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black font-black uppercase tracking-[0.2em] text-xs rounded-sm shadow-[0_10px_25px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(255,255,255,0.65)] hover:-translate-y-0.5 transition-all cursor-pointer"
                                                         >
-                                                            Confirm Order (UPI)
+                                                            Pay ₹{estimatedPrice.toLocaleString('en-IN')} Now
                                                         </button>
                                                     )}
 
-                                                    {/* PAYMENT SUMMARY BADGE (Once Advance is Paid) */}
+                                                    {/* VERIFIED PAYMENT SUMMARY BADGE */}
                                                     {currentStepIdx !== -1 && (
                                                         <div className="w-full sm:w-auto bg-[#050505] p-4 rounded-xl border border-emerald-500/25 text-left sm:text-right">
                                                             <p className="text-xs font-black text-emerald-400">
-                                                                ✅ Advance Paid: ₹{advancePaid.toLocaleString('en-IN')}
+                                                                ✅ {isFullyPaid ? 'Full Paid' : 'Paid'}: ₹{paidTotal.toLocaleString('en-IN')}
                                                             </p>
-                                                            {req.utrNumber && (
+                                                            {paymentRef && (
                                                                 <p className="text-[10px] font-mono text-gray-500 mt-0.5">
-                                                                    UTR: {req.utrNumber}
+                                                                    Payment ID: {paymentRef}
                                                                 </p>
                                                             )}
                                                             <p className="text-[11px] font-bold text-gray-300 mt-1.5">
-                                                                {req.status === 'DELIVERED'
-                                                                    ? '🎉 Full Payment Completed'
-                                                                    : `Balance Due on Delivery: ₹${remainingBalance.toLocaleString('en-IN')}`}
+                                                                {isFullyPaid
+                                                                    ? '🎉 100% Prepaid • Balance ₹0'
+                                                                    : `Balance Due: ₹${Math.max(0, estimatedPrice - paidTotal).toLocaleString('en-IN')}`}
                                                             </p>
                                                         </div>
                                                     )}
@@ -760,7 +718,7 @@ const MyOrders = () => {
                                             </div>
                                         </div>
 
-                                        {/* 3D HD ANIMATED LIVE PROGRESS TRACKER */}
+                                        {/* 3D HD LIVE PROGRESS TRACKER */}
                                         {currentStepIdx !== -1 && (
                                             <div className="bg-[#050505] p-5 sm:p-8 rounded-2xl border border-[#D4AF37]/25 text-white shadow-[inset_0_2px_10px_rgba(0,0,0,0.9),0_10px_30px_rgba(0,0,0,0.6)]">
                                                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-8 gap-2">
@@ -782,7 +740,6 @@ const MyOrders = () => {
                                                     )}
                                                 </div>
 
-                                                {/* Progress Line Container */}
                                                 <div className="relative px-1 sm:px-6">
                                                     <div className="absolute top-5 left-7 right-7 sm:left-12 sm:right-12 h-1 bg-white/10 rounded-full z-0">
                                                         <div
@@ -834,9 +791,7 @@ const MyOrders = () => {
                 )}
             </div>
 
-            {/* ================================================================= */}
             {/* ORDER CANCELLATION CONFIRMATION MODAL */}
-            {/* ================================================================= */}
             {orderToCancel && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4">
                     <div className="bg-gradient-to-b from-[#111111] to-[#070707] border border-red-500/35 rounded-2xl max-w-md w-full p-6 sm:p-7 text-white shadow-[0_30px_80px_rgba(0,0,0,0.95)]">
@@ -878,15 +833,13 @@ const MyOrders = () => {
                 </div>
             )}
 
-            {/* ================================================================= */}
-            {/* 3D LUXURY UPI CHECKOUT MODAL (Address + PhonePe QR + 5-Min Timer) */}
-            {/* ================================================================= */}
+            {/* 100% FULL PREPAID RAZORPAY BESPOKE CHECKOUT MODAL */}
             {selectedRequest && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 overflow-y-auto">
                     <div className="bg-gradient-to-b from-[#111111] to-[#070707] border border-[#D4AF37]/40 border-t-[#FCF6BA]/35 rounded-2xl max-w-3xl w-full p-6 sm:p-8 text-white shadow-[0_30px_80px_rgba(0,0,0,0.95),0_0_50px_rgba(212,175,55,0.18)] relative my-8">
                         <button
                             type="button"
-                            disabled={submittingPayment}
+                            disabled={processingPayment}
                             onClick={() => setSelectedRequest(null)}
                             aria-label="Close payment modal"
                             className="absolute top-5 right-5 text-gray-400 hover:text-white text-xl font-bold cursor-pointer disabled:opacity-40"
@@ -894,24 +847,16 @@ const MyOrders = () => {
                             ✕
                         </button>
 
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-white/10 pb-5 mb-6 gap-4 pr-8">
-                            <div>
-                                <p className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.25em]">
-                                    Bespoke Vault Checkout
-                                </p>
-                                <h3 className="text-2xl font-black tracking-tight mt-1">
-                                    {selectedRequest.shape} — {selectedRequest.theme}
-                                </h3>
-                            </div>
-                            <div className="flex items-center gap-2 bg-red-500/10 border border-red-500/30 px-4 py-2 rounded-lg self-start sm:self-auto">
-                                <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-                                <span className="text-xs font-black uppercase tracking-widest text-red-400 font-mono">
-                                    Expires in {formatTime(timeLeft)}
-                                </span>
-                            </div>
+                        <div className="border-b border-white/10 pb-5 mb-6 pr-8">
+                            <p className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.25em]">
+                                Bespoke Vault Checkout • 100% Prepaid
+                            </p>
+                            <h3 className="text-2xl font-black tracking-tight mt-1">
+                                {selectedRequest.shape} — {selectedRequest.theme}
+                            </h3>
                         </div>
 
-                        <form onSubmit={handleConfirmPayment} className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                        <form onSubmit={handlePayWithRazorpay} className="grid grid-cols-1 md:grid-cols-2 gap-8">
                             {/* LEFT COLUMN: DELIVERY ADDRESS */}
                             <div className="space-y-4">
                                 <h4 className="text-xs font-black uppercase tracking-[0.2em] text-gray-400 mb-2">
@@ -1010,82 +955,60 @@ const MyOrders = () => {
                                 </div>
                             </div>
 
-                            {/* RIGHT COLUMN: PHONEPE QR, DIRECT MOBILE UPI & UTR INPUT */}
-                            <div className="flex flex-col justify-between bg-[#0a0a0a] p-5 rounded-xl border border-white/10">
-                                <div>
-                                    <div className="flex justify-between items-center mb-3">
+                            {/* RIGHT COLUMN: RAZORPAY 100% PREPAID SUMMARY */}
+                            <div className="flex flex-col justify-between bg-[#0a0a0a] p-5 rounded-xl border border-white/10 space-y-5">
+                                <div className="space-y-4">
+                                    <div className="flex justify-between items-center">
                                         <h4 className="text-xs font-black uppercase tracking-[0.2em] text-[#D4AF37]">
-                                            2. Pay via PhonePe / UPI
+                                            2. Secure Payment
                                         </h4>
-                                        <span className="text-[10px] bg-[#D4AF37]/15 text-[#FCF6BA] border border-[#D4AF37]/30 px-2 py-0.5 rounded font-bold">
-                                            50% Advance
+                                        <span className="text-[10px] bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 px-2.5 py-0.5 rounded font-black uppercase tracking-wider">
+                                            100% Prepaid
                                         </span>
                                     </div>
 
-                                    <div className="bg-white p-4 rounded-xl flex flex-col items-center justify-center mb-3 shadow-inner">
-                                        <img
-                                            src={qrCodeUrl}
-                                            alt="UPI QR Code"
-                                            className="w-40 h-40 object-contain"
-                                        />
-                                        <p className="text-xs font-black text-black mt-2 tracking-tight">
-                                            Pay Advance:{' '}
-                                            <span className="text-purple-700 text-base">
-                                                ₹{advanceAmount.toLocaleString('en-IN')}
+                                    <div className="bg-[#050505] p-4 rounded-xl border border-[#D4AF37]/25 space-y-2.5">
+                                        <div className="flex justify-between text-xs text-gray-400">
+                                            <span>Custom Art Quotation</span>
+                                            <span className="font-bold text-white">
+                                                ₹{fullPayableAmount.toLocaleString('en-IN')}
                                             </span>
-                                        </p>
-                                        <p className="text-[10px] text-gray-500 font-bold">
-                                            Total Quote: ₹{Number(selectedRequest.estimatedPrice || 0).toLocaleString('en-IN')}
-                                        </p>
+                                        </div>
+                                        <div className="flex justify-between text-xs text-gray-400">
+                                            <span>Insured Packaging & Delivery</span>
+                                            <span className="font-bold text-emerald-400">Included</span>
+                                        </div>
+                                        <div className="border-t border-white/10 pt-2.5 flex justify-between items-center">
+                                            <span className="text-[11px] font-black uppercase tracking-wider text-gray-300">
+                                                Total Payable Now
+                                            </span>
+                                            <span className="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728]">
+                                                ₹{fullPayableAmount.toLocaleString('en-IN')}
+                                            </span>
+                                        </div>
                                     </div>
 
-                                    {/* Mobile UPI Deep Link + Copy UPI ID */}
-                                    <div className="flex items-center gap-2 mb-4">
-                                        <a
-                                            href={upiUri}
-                                            className="flex-1 py-2 text-center text-[10px] font-black uppercase tracking-widest bg-white/5 hover:bg-white/10 border border-white/15 text-[#FCF6BA] rounded-lg transition-colors"
-                                        >
-                                            Open UPI App
-                                        </a>
-                                        <button
-                                            type="button"
-                                            onClick={handleCopyUpi}
-                                            className="px-3 py-2 text-[10px] font-black uppercase tracking-widest bg-white/5 hover:bg-white/10 border border-white/15 text-gray-300 rounded-lg transition-colors cursor-pointer"
-                                        >
-                                            Copy UPI
-                                        </button>
-                                    </div>
-
-                                    <div className="mb-4">
-                                        <label className="text-[10px] font-black uppercase tracking-widest text-gray-300 block mb-1">
-                                            Enter 12-Digit UPI Ref / UTR No. *
-                                        </label>
-                                        <input
-                                            type="text"
-                                            inputMode="numeric"
-                                            required
-                                            maxLength={12}
-                                            placeholder="e.g. 412389012345"
-                                            value={utrNumber}
-                                            onChange={(e) =>
-                                                setUtrNumber(e.target.value.replace(/\D/g, '').slice(0, 12))
-                                            }
-                                            className="w-full bg-[#050505] border border-[#D4AF37]/40 focus:border-[#D4AF37] rounded-lg px-4 py-2.5 text-sm text-[#D4AF37] font-mono font-bold tracking-widest outline-none"
-                                        />
-                                        <p className="text-[10px] text-gray-500 mt-1">
-                                            Pay karne ke baad PhonePe / GPay history se 12-digit UTR number yahan daalein.
+                                    <div className="bg-white/[0.03] border border-white/10 rounded-xl p-4 space-y-2 text-[11px] text-gray-300">
+                                        <p className="font-black text-[#FCF6BA] uppercase tracking-wider text-[10px]">
+                                            🔒 Instant Razorpay Checkout
+                                        </p>
+                                        <p className="text-gray-400 leading-relaxed">
+                                            Pay via <strong>UPI QR (PhonePe, Google Pay, Paytm)</strong>, Credit/Debit Cards, or Netbanking with instant automatic verification.
+                                        </p>
+                                        <p className="text-[10px] text-amber-300/90 pt-1">
+                                            Note: Bespoke handcrafted commissions are 100% prepaid & non-refundable once crafting begins. Work-in-progress photos & dispatch video will be shared with you.
                                         </p>
                                     </div>
                                 </div>
 
                                 <button
                                     type="submit"
-                                    disabled={submittingPayment}
-                                    className="w-full py-3.5 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black font-black uppercase tracking-[0.2em] text-xs rounded-sm shadow-[0_10px_25px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(255,255,255,0.65)] hover:-translate-y-0.5 transition-all cursor-pointer disabled:opacity-50"
+                                    disabled={processingPayment}
+                                    className="w-full py-4 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black font-black uppercase tracking-[0.2em] text-xs rounded-sm shadow-[0_10px_25px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(255,255,255,0.65)] hover:-translate-y-0.5 transition-all cursor-pointer disabled:opacity-50"
                                 >
-                                    {submittingPayment
-                                        ? 'Verifying Payment...'
-                                        : `Verify & Pay ₹${advanceAmount.toLocaleString('en-IN')}`}
+                                    {processingPayment
+                                        ? 'Opening Razorpay...'
+                                        : `Pay ₹${fullPayableAmount.toLocaleString('en-IN')} via Razorpay`}
                                 </button>
                             </div>
                         </form>
