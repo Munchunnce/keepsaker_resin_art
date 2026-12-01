@@ -123,6 +123,9 @@ const Home = () => {
                   const hasDiscount =
                     product.discountPrice > 0 && product.discountPrice < product.basePrice;
                   const displayPrice = hasDiscount ? product.discountPrice : product.basePrice;
+                  const discountPercent = hasDiscount
+                    ? Math.round(((product.basePrice - product.discountPrice) / product.basePrice) * 100)
+                    : 0;
                   const defaultSize = product.sizes?.[0]?.sizeLabel || "Standard";
                   const defaultColor = product.colors?.[0] || "Default";
 
@@ -144,7 +147,12 @@ const Home = () => {
                         />
 
                         <div className="absolute inset-0 bg-gradient-to-t from-[#0a0a0a] via-transparent to-transparent opacity-60"></div>
-
+                        
+                        {hasDiscount && product.inStock && (
+                              <div className="absolute top-3 left-3 bg-[#050505]/85 border border-[#D4AF37]/40 text-[#FCF6BA] text-[9px] font-black px-2.5 py-1 rounded-sm uppercase tracking-widest backdrop-blur-md">
+                                {discountPercent}% OFF
+                              </div>
+                            )} 
                         {!product.inStock && (
                           <div className="absolute top-3 right-3 bg-red-500/90 text-white text-[10px] font-black px-3 py-1 rounded-sm uppercase tracking-widest backdrop-blur-md">
                             Sold Out
