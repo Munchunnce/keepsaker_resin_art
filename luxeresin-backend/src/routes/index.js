@@ -6,6 +6,7 @@ import admin from "../middlewares/admin.js";
 import reviewController from "../controllers/product/reviewController.js";
 import dashboardController from "../controllers/admin/dashboardController.js";
 import { forgotPasswordLimiter, resetPasswordLimiter } from "../middlewares/rateLimiter.js";
+import { uploadReviewMedia } from '../middlewares/reviewUpload.js';
 
 
 const router = express.Router();
@@ -65,8 +66,10 @@ router.get('/order/all', auth, admin, orderController.allOrders);
 router.put('/order/:id/status', auth, admin, orderController.updateStatus); 
 
 // --- Review Routes ---
-router.post('/product/review', auth, reviewController.addReview);
-router.get('/product/:productId/reviews', reviewController.getProductReviews); 
+router.post('/product/review', auth, uploadReviewMedia, reviewController.addReview);
+router.get('/product/:productId/reviews', reviewController.getProductReviews);
+// DELETE: Customer apna review ya Admin koi bhi review delete karega
+router.delete('/product/review/:reviewId', auth, reviewController.deleteReview);
 
 // --- Coupon Routes ---
 router.post('/admin/coupon', [auth, admin], couponController.createCoupon);
