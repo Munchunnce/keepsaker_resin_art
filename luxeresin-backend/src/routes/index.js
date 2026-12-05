@@ -63,6 +63,7 @@ const couponLimiter = rateLimit({
     message: { success: false, message: "Too many coupon attempts. Please try again later." }
 });
 
+// Yahi hai walletSensitiveLimiter (already defined right here)
 const walletSensitiveLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 15,
@@ -152,9 +153,9 @@ router.get("/admin/wallet/:userId/audit", auth, admin, walletController.adminAud
 // ==========================================
 // 10. ORDER ROUTES
 // ==========================================
-router.post("/order/checkout", auth, orderController.placeOrder);
+router.post("/order/checkout", auth, walletSensitiveLimiter, orderController.placeOrder); // UPDATED
 router.get("/order/my-orders", auth, orderController.myOrders);
-router.put("/order/cancel/:id", auth, orderController.cancelOrder);
+router.put("/order/cancel/:id", auth, walletSensitiveLimiter, orderController.cancelOrder); // UPDATED
 router.get("/order/all", auth, admin, orderController.allOrders);
 router.put("/order/:id/status", auth, admin, orderController.updateStatus);
 
@@ -174,6 +175,7 @@ router.post("/custom-art", auth, upload.single("image"), customArtController.sub
 router.get("/custom-art/my-requests", auth, customArtController.getMyRequests);
 router.post("/custom-art/:id/create-payment", auth, walletSensitiveLimiter, customArtController.createRazorpayOrder);
 router.post("/custom-art/:id/verify-payment", auth, walletSensitiveLimiter, customArtController.verifyRazorpayPayment);
+router.post("/custom-art/:id/pay-wallet", auth, walletSensitiveLimiter, customArtController.payWithWallet); // NEW
 router.get("/admin/custom-art", auth, admin, customArtController.getAllRequests);
 router.put("/admin/custom-art/:id", auth, admin, customArtController.updateRequest);
 
