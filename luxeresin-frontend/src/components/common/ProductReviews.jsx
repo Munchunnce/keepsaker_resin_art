@@ -61,6 +61,11 @@ const ProductReviews = ({ productId }) => {
   const [reviewToDelete, setReviewToDelete] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const [lightboxImage, setLightboxImage] = useState(null);
+  // Admin Official Reply States
+    const [replyingReviewId, setReplyingReviewId] = useState(null);
+    const [replyText, setReplyText] = useState('');
+    const [submittingReply, setSubmittingReply] = useState(false);
+    const [deletingReplyId, setDeletingReplyId] = useState(null);
 
   // Check if logged-in user already wrote a review
   const myExistingReview = reviews.find((rev) => {
@@ -347,6 +352,73 @@ const ProductReviews = ({ productId }) => {
       setDeletingId(null);
     }
   };
+  const handleOpenReplyBox = (rev) => {
+        if (replyingReviewId === rev._id) {
+            setReplyingReviewId(null);
+            setReplyText('');
+            return;
+        }
+        setReplyingReviewId(rev._id);
+        setReplyText(rev.adminReply?.comment || '');
+    };
+
+    const handleSubmitReply = async (e, reviewId) => {
+        e.preventDefault();
+        if (submittingReply) return;
+
+        const cleanReply = replyText.trim();
+        if (cleanReply.length < 2) {
+            return toast.error('Please write at least 2 characters for your reply.');
+        }
+
+        try {
+            setSubmittingReply(true);
+            const response = await axiosInstance.put(`/product/review/${reviewId}/reply`, {
+                comment: cleanReply
+            });
+
+            const updatedReview = response.data?.data;
+            if (updatedReview?._id) {
+                setReviews((prev) =>
+                    prev.map((r) => (r._id === updatedReview._id ? updatedReview : r))
+                );
+            }
+
+            toast.success(response.data?.message || 'Official studio reply saved!');
+            setReplyingReviewId(null);
+            setReplyText('');
+        } catch (error) {
+            toast.error(error.response?.data?.message || 'Failed to save studio reply.');
+        } finally {
+            setSubmittingReply(false);
+        }
+    };
+
+    const handleDeleteReply = async (reviewId) => {
+        if (deletingReplyId) return;
+
+        try {
+            setDeletingReplyId(reviewId);
+            const response = await axiosInstance.delete(`/product/review/${reviewId}/reply`);
+            const updatedReview = response.data?.data;
+
+            if (updatedReview?._id) {
+                setReviews((prev) =>
+                    prev.map((r) => (r._id === updatedReview._id ? updatedReview : r))
+                );
+            }
+
+            toast.success('Studio reply removed.');
+            if (replyingReviewId === reviewId) {
+                setReplyingReviewId(null);
+                setReplyText('');
+            }
+        } catch (error) {
+            toast.error(error.response?.data?.message || 'Failed to delete reply.');
+        } finally {
+            setDeletingReplyId(null);
+        }
+    };
 
   const StarIcon = ({ filled, onMouseEnter, onMouseLeave, onClick }) => (
     <svg
@@ -744,9 +816,137 @@ const ProductReviews = ({ productId }) => {
                     </div>
                   )}
                 </div>
+                  {/* OFFICIAL STUDIO REPLY DISPLAY (Visible to Everyone) */}
+                                    {rev.adminReply?.comment && replyingReviewId !== rev._id && (
+                                        <div className="mt-4 bg-[#12100a] border-l-2 border-[#D4AF37] border border-[#D4AF37]/25 rounded-r-lg p-3.5 space-y-1.5">
+                                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="text-[10px] font-black uppercase tracking-[0.2em] text-[#FCF6BA]">
+                                                        ✦ LuxeResin Studio
+                                                    </span>
+                                                    <span className="px-1.5 py-0.5 text-[8px] font-black uppercase tracking-wider bg-[#D4AF37]/15 text-[#D4AF37] border border-[#D4AF37]/30 rounded-sm">
+                                                        Official Reply
+                                                    </span>
+                                                </div>
+                                                {rev.adminReply.repliedAt && (
+                                                    <span className="text-[9px] text-gray-500 font-mono">
+                                                        {new Date(rev.adminReply.repliedAt).toLocaleDateString('en-IN', {
+                                                            day: 'numeric',
+                                                            month: 'short',
+                                                            year: 'numeric'
+                                                        })}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <p className="text-xs text-gray-200 leading-relaxed">
+                                                {rev.adminReply.comment}
+                                            </p>
+
+                                            {isAdmin && (
+                                                <div className="flex items-center justify-end gap-3 pt-1">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleOpenReplyBox(rev)}
+                                                        className="text-[10px] font-black uppercase tracking-wider text-[#D4AF37] hover:text-[#FCF6BA] cursor-pointer"
+                                                    >
+                                                        Edit Reply
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        disabled={deletingReplyId === rev._id}
+                                                        onClick={() => handleDeleteReply(rev._id)}
+                                                        className="text-[10px] font-black uppercase tracking-wider text-red-400 hover:text-red-300 cursor-pointer disabled:opacity-50"
+                                                    >
+                                                        {deletingReplyId === rev._id ? 'Removing...' : 'Remove Reply'}
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {/* INLINE ADMIN REPLY FORM */}
+                                    {isAdmin && replyingReviewId === rev._id && (
+                                        <form
+                                            onSubmit={(e) => handleSubmitReply(e, rev._id)}
+                                            className="mt-4 bg-[#050505] border border-[#D4AF37]/35 rounded-lg p-3.5 space-y-3"
+                                        >
+                                            <div className="flex items-center justify-between">
+                                                <span className="text-[10px] font-black uppercase tracking-[0.2em] text-[#D4AF37]">
+                                                    ✦ Official Studio Response
+                                                </span>
+                                                <span className="text-[10px] text-gray-500 font-mono">
+                                                    {replyText.length}/500
+                                                </span>
+                                            </div>
+
+                                            <textarea
+                                                rows="3"
+                                                maxLength={500}
+                                                required
+                                                placeholder="Thank the collector or address their feedback professionally..."
+                                                value={replyText}
+                                                onChange={(e) => setReplyText(e.target.value)}
+                                                className="w-full px-3 py-2 bg-[#0d0d0d] border border-white/10 focus:border-[#D4AF37] rounded-sm text-xs text-white placeholder-gray-600 outline-none resize-none"
+                                            />
+
+                                            <div className="flex items-center justify-end gap-2">
+                                                <button
+                                                    type="button"
+                                                    disabled={submittingReply}
+                                                    onClick={() => {
+                                                        setReplyingReviewId(null);
+                                                        setReplyText('');
+                                                    }}
+                                                    className="px-3 py-1.5 text-[10px] font-black uppercase tracking-widest text-gray-400 bg-white/5 border border-white/10 rounded-sm hover:text-white cursor-pointer"
+                                                >
+                                                    Cancel
+                                                </button>
+                                                <button
+                                                    type="submit"
+                                                    disabled={submittingReply}
+                                                    className="px-4 py-1.5 text-[10px] font-black uppercase tracking-widest bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black rounded-sm cursor-pointer disabled:opacity-50"
+                                                >
+                                                    {submittingReply ? 'Saving...' : 'Post Reply'}
+                                                </button>
+                                            </div>
+                                        </form>
+                                    )}
+
+                                {/* Owner / Admin Actions */}
+                                {(isOwner || canDelete || isAdmin) && (
+                                    <div className="pt-3 border-t border-white/5 flex items-center justify-end gap-3 flex-wrap">
+                                        {isAdmin && !rev.adminReply?.comment && replyingReviewId !== rev._id && (
+                                            <button
+                                                type="button"
+                                                onClick={() => handleOpenReplyBox(rev)}
+                                                className="px-3 py-1.5 text-[10px] font-black uppercase tracking-widest text-[#FCF6BA] bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 rounded-sm cursor-pointer transition-colors"
+                                            >
+                                                ✦ Studio Reply
+                                            </button>
+                                        )}
+                                        {isOwner && (
+                                            <button
+                                                type="button"
+                                                onClick={() => handleOpenNewOrEdit(rev)}
+                                                className="px-3 py-1.5 text-[10px] font-black uppercase tracking-widest text-[#D4AF37] bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 border border-[#D4AF37]/30 rounded-sm cursor-pointer transition-colors"
+                                            >
+                                                Edit
+                                            </button>
+                                        )}
+                                        {canDelete && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setReviewToDelete(rev)}
+                                                className="px-3 py-1.5 text-[10px] font-black uppercase tracking-widest text-red-400 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 rounded-sm cursor-pointer transition-colors"
+                                            >
+                                                Delete
+                                            </button>
+                                        )}
+                                    </div>
+                                )}
 
                 {/* Owner / Admin Actions */}
-                {(isOwner || canDelete) && (
+                {/* {(isOwner || canDelete) && (
                   <div className="pt-3 border-t border-white/5 flex items-center justify-end gap-3">
                     {isOwner && (
                       <button
@@ -767,7 +967,8 @@ const ProductReviews = ({ productId }) => {
                       </button>
                     )}
                   </div>
-                )}
+                )} */}
+                
               </div>
             );
           })}
