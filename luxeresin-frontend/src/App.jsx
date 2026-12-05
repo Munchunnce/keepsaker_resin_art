@@ -31,6 +31,7 @@ import AdminCustomRequests from './pages/admin/AdminCustomRequests.jsx';
 import AdminCategories from './pages/admin/AdminCategories.jsx';
 import ForgotPassword from './pages/ForgotPassword.jsx';
 import ResetPassword from './pages/ResetPassword.jsx';
+import LuxeResinPay from './pages/LuxeResinPay.jsx';
 
 // Har route change par page ko automatically top par scroll karega
 const ScrollToTop = () => {
@@ -64,7 +65,7 @@ const NotFound = () => (
 
 function App() {
     const dispatch = useDispatch();
-    const { isAuthenticated } = useSelector((state) => state.auth);
+    const { isAuthenticated, user } = useSelector((state) => state.auth);
 
     useEffect(() => {
         dispatch(verifyAuthStatus());
@@ -103,6 +104,7 @@ function App() {
                     <Route path="/checkout" element={<Checkout />} />
                     <Route path="/my-orders" element={<MyOrders />} />
                     <Route path="/custom-art" element={<CustomArtRequest />} />
+                    <Route path="/luxeresin-pay" element={<LuxeResinPay user={user} />} />
                 </Route>
 
                 {/* 👑 ADMIN ONLY ROUTES */}
