@@ -1,0 +1,456 @@
+import Razorpay from 'razorpay';
+import crypto from 'crypto';
+import Joi from 'joi';
+import { Wallet, WalletTransaction, User } from '../../models/index.js';
+import walletService from '../../services/walletService.js';
+import CustomErrorHandler from '../../services/CustomErrorHandler.js';
+import sendEmail from '../../utils/sendEmail.js';
+
+const razorpayInstance = new Razorpay({
+    key_id: process.env.RAZORPAY_KEY_ID,
+    key_secret: process.env.RAZORPAY_KEY_SECRET
+});
+
+// RBI Closed-Loop Safe Limits (₹100 to ₹1,00,000 per top-up)
+const MIN_TOPUP_RUPEES = 100;
+const MAX_TOPUP_RUPEES = 100000;
+
+const formatWalletResponse = (wallet) => ({
+    _id: wallet._id,
+    balanceInPaise: wallet.balanceInPaise,
+    balanceInRupees: Number((wallet.balanceInPaise / 100).toFixed(2)),
+    pinSet: wallet.pinSet,
+    isFrozen: wallet.isFrozen,
+    frozenReason: wallet.isFrozen ? wallet.frozenReason : '',
+    isPinLocked: Boolean(wallet.pinLockedUntil && wallet.pinLockedUntil > new Date()),
+    pinLockedUntil: wallet.pinLockedUntil,
+    lifetimeCreditedInRupees: Number(((wallet.lifetimeCreditedInPaise || 0) / 100).toFixed(2)),
+    lifetimeDebitedInRupees: Number(((wallet.lifetimeDebitedInPaise || 0) / 100).toFixed(2)),
+    updatedAt: wallet.updatedAt
+});
+
+const walletController = {
+    // 1. GET MY WALLET SUMMARY
+    async getMyWallet(req, res, next) {
+        try {
+            const wallet = await walletService.getOrCreateWallet(req.user._id);
+            return res.status(200).json({
+                success: true,
+                data: formatWalletResponse(wallet)
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+
+    // 2. GET PASSBOOK / TRANSACTION LEDGER (Paginated + Filterable)
+    async getPassbook(req, res, next) {
+        try {
+            const page = Math.max(1, Number(req.query.page) || 1);
+            const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 15));
+            const skip = (page - 1) * limit;
+
+            const filter = {
+                user: req.user._id,
+                status: { $in: ['COMPLETED', 'FAILED'] } // Abandoned pending modals clutter na karein
+            };
+
+            if (['CREDIT', 'DEBIT'].includes(req.query.type)) {
+                filter.type = req.query.type;
+            }
+            if (
+                ['TOPUP', 'ORDER_PAYMENT', 'BESPOKE_PAYMENT', 'ORDER_REFUND', 'ADMIN_ADJUSTMENT'].includes(
+                    req.query.category
+                )
+            ) {
+                filter.category = req.query.category;
+            }
+
+            const [transactions, total] = await Promise.all([
+                WalletTransaction.find(filter)
+                    .sort({ createdAt: -1 })
+                    .skip(skip)
+                    .limit(limit)
+                    .lean(),
+                WalletTransaction.countDocuments(filter)
+            ]);
+
+            return res.status(200).json({
+                success: true,
+                data: transactions.map((tx) => ({
+                    ...tx,
+                    amountInRupees: Number((tx.amountInPaise / 100).toFixed(2)),
+                    balanceBeforeInRupees: Number((tx.balanceBeforeInPaise / 100).toFixed(2)),
+                    balanceAfterInRupees: Number((tx.balanceAfterInPaise / 100).toFixed(2))
+                })),
+                meta: {
+                    total,
+                    currentPage: page,
+                    totalPages: Math.ceil(total / limit),
+                    limit
+                }
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+
+    // 3. SETUP OR CHANGE 6-DIGIT WALLET PIN
+    async setupPin(req, res, next) {
+        const schema = Joi.object({
+            newPin: Joi.string()
+                .pattern(/^[0-9]{6}$/)
+                .required()
+                .messages({ 'string.pattern.base': 'PIN must be exactly 6 numeric digits.' }),
+            currentPin: Joi.string()
+                .pattern(/^[0-9]{6}$/)
+                .allow(null, '')
+                .optional()
+        });
+
+        const { error, value } = schema.validate(req.body);
+        if (error) return next(error);
+
+        // Weak PIN blocklist (hacker-level hygiene)
+        const weakPins = ['000000', '111111', '123456', '654321', '999999', '121212'];
+        if (weakPins.includes(value.newPin)) {
+            return next(
+                CustomErrorHandler.badRequest('Please choose a stronger 6-digit PIN (avoid 123456 or repeated digits).')
+            );
+        }
+
+        try {
+            await walletService.setOrChangePin({
+                userId: req.user._id,
+                newPin: value.newPin,
+                currentPin: value.currentPin || null
+            });
+
+            return res.status(200).json({
+                success: true,
+                message: 'LuxeResin Pay 6-digit PIN secured successfully! 🔐'
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+
+    // 4. CREATE RAZORPAY TOP-UP ORDER (PhonePe / GPay / UPI / Cards -> Direct to Your Bank)
+    async createTopupOrder(req, res, next) {
+        const schema = Joi.object({
+            amountInRupees: Joi.number()
+                .integer()
+                .min(MIN_TOPUP_RUPEES)
+                .max(MAX_TOPUP_RUPEES)
+                .required()
+                .messages({
+                    'number.base': 'Amount must be a whole number in Rupees.',
+                    'number.min': `Minimum top-up amount is ₹${MIN_TOPUP_RUPEES}.`,
+                    'number.max': `Maximum single top-up limit is ₹${MAX_TOPUP_RUPEES.toLocaleString('en-IN')}.`
+                })
+        });
+
+        const { error, value } = schema.validate(req.body);
+        if (error) return next(error);
+
+        try {
+            const wallet = await walletService.getOrCreateWallet(req.user._id);
+
+            if (wallet.isFrozen) {
+                return next(
+                    CustomErrorHandler.unAuthorized(
+                        'Your LuxeResin Pay wallet is currently frozen. Top-up is disabled.'
+                    )
+                );
+            }
+
+            const amountInPaise = value.amountInRupees * 100;
+            const receiptId = `lrpay_${req.user._id.toString().slice(-6)}_${Date.now().toString().slice(-8)}`;
+
+            const razorpayOrder = await razorpayInstance.orders.create({
+                amount: amountInPaise,
+                currency: 'INR',
+                receipt: receiptId,
+                notes: {
+                    type: 'WALLET_TOPUP',
+                    userId: req.user._id.toString(),
+                    walletId: wallet._id.toString()
+                }
+            });
+
+            // Save PENDING ledger record bound to razorpayOrder.id
+            await WalletTransaction.create({
+                wallet: wallet._id,
+                user: req.user._id,
+                type: 'CREDIT',
+                category: 'TOPUP',
+                status: 'PENDING',
+                amountInPaise,
+                idempotencyKey: `topup_${razorpayOrder.id}`,
+                razorpayOrderId: razorpayOrder.id,
+                description: `Added ₹${value.amountInRupees.toLocaleString('en-IN')} to LuxeResin Pay`,
+                metadata: {
+                    ip: req.ip,
+                    userAgent: req.get('user-agent') || ''
+                }
+            });
+
+            return res.status(200).json({
+                success: true,
+                data: {
+                    razorpayOrder,
+                    keyId: process.env.RAZORPAY_KEY_ID
+                }
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+
+    // 5. VERIFY TOP-UP SIGNATURE (Zero-Trust Timing-Safe HMAC)
+    async verifyTopup(req, res, next) {
+        const schema = Joi.object({
+            razorpay_order_id: Joi.string().trim().required(),
+            razorpay_payment_id: Joi.string().trim().required(),
+            razorpay_signature: Joi.string().trim().required()
+        });
+
+        const { error, value } = schema.validate(req.body);
+        if (error) return next(error);
+
+        try {
+            const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = value;
+
+            // Timing-Safe HMAC SHA-256 Check
+            const body = `${razorpay_order_id}|${razorpay_payment_id}`;
+            const expectedSignature = crypto
+                .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
+                .update(body)
+                .digest('hex');
+
+            const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+            const receivedBuf = Buffer.from(razorpay_signature, 'utf8');
+            const isAuthentic =
+                expectedBuf.length === receivedBuf.length &&
+                crypto.timingSafeEqual(expectedBuf, receivedBuf);
+
+            if (!isAuthentic) {
+                return next(CustomErrorHandler.badRequest('Invalid Razorpay signature! Top-up rejected.'));
+            }
+
+            const result = await walletService.completeTopup({
+                razorpayOrderId: razorpay_order_id,
+                razorpayPaymentId: razorpay_payment_id,
+                source: 'FRONTEND_VERIFY',
+                userId: req.user._id
+            });
+
+            const formattedWallet = formatWalletResponse(result.wallet);
+
+            // Live Socket Balance Sync
+            const io = req.app.get('io');
+            if (io && !result.alreadyProcessed) {
+                io.emit('wallet-balance-updated', {
+                    userId: req.user._id.toString(),
+                    wallet: formattedWallet
+                });
+            }
+
+            // Email Receipt (Non-blocking)
+            if (!result.alreadyProcessed) {
+                try {
+                    const user = await User.findById(req.user._id).select('full_name name email');
+                    if (user?.email) {
+                        const amountAdded = (result.transaction.amountInPaise / 100).toLocaleString('en-IN');
+                        await sendEmail({
+                            email: user.email,
+                            subject: `LuxeResin Pay — ₹${amountAdded} Credited Successfully`,
+                            message: `
+                                <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 20px; border: 1px solid #D4AF37; border-radius: 10px;">
+                                    <h2 style="color: #D4AF37; text-align: center;">LuxeResin Pay</h2>
+                                    <h3>Wallet Top-Up Confirmed ⚡</h3>
+                                    <p>Hi ${user.full_name || user.name || 'Valued Collector'},</p>
+                                    <p><strong>₹${amountAdded}</strong> has been securely added to your LuxeResin Pay vault.</p>
+                                    <p><strong>Updated Balance:</strong> ₹${formattedWallet.balanceInRupees.toLocaleString('en-IN')}</p>
+                                    <p><strong>Payment Reference:</strong> ${razorpay_payment_id}</p>
+                                    <hr style="border: 0; border-top: 1px solid #eee; margin: 18px 0;">
+                                    <p style="font-size: 12px; color: #777;">Use your LuxeResin Pay balance for instant 1-tap checkout on Standard & Bespoke Resin Art orders.</p>
+                                </div>
+                            `
+                        });
+                    }
+                } catch (emailErr) {
+                    console.error('Wallet top-up email failed:', emailErr);
+                }
+            }
+
+            return res.status(200).json({
+                success: true,
+                message: result.alreadyProcessed
+                    ? 'Top-up already credited to your wallet.'
+                    : `₹${(result.transaction.amountInPaise / 100).toLocaleString('en-IN')} added to LuxeResin Pay! ✨`,
+                data: {
+                    wallet: formattedWallet,
+                    transaction: result.transaction
+                }
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+
+    // 6. RAZORPAY SERVER-TO-SERVER WEBHOOK (Zero-Loss Safety Net)
+    // Agar payment ke turant baad browser/net band ho jaye, tab bhi balance auto-credit hoga
+    async handleRazorpayWebhook(req, res) {
+        try {
+            const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+            if (!webhookSecret) {
+                console.error('❌ RAZORPAY_WEBHOOK_SECRET is missing in .env');
+                return res.status(500).json({ success: false });
+            }
+
+            const receivedSig = req.headers['x-razorpay-signature'];
+            if (!receivedSig || !Buffer.isBuffer(req.body)) {
+                return res.status(400).json({ success: false, message: 'Invalid webhook payload' });
+            }
+
+            const expectedSig = crypto
+                .createHmac('sha256', webhookSecret)
+                .update(req.body)
+                .digest('hex');
+
+            const expectedBuf = Buffer.from(expectedSig, 'utf8');
+            const receivedBuf = Buffer.from(String(receivedSig), 'utf8');
+            const isValid =
+                expectedBuf.length === receivedBuf.length &&
+                crypto.timingSafeEqual(expectedBuf, receivedBuf);
+
+            if (!isValid) {
+                console.warn('⚠️ Rejected forged Razorpay webhook signature!');
+                return res.status(400).json({ success: false, message: 'Invalid signature' });
+            }
+
+            const payload = JSON.parse(req.body.toString('utf8'));
+            const event = payload?.event;
+            const paymentEntity = payload?.payload?.payment?.entity;
+
+            if (
+                event === 'payment.captured' &&
+                paymentEntity?.notes?.type === 'WALLET_TOPUP' &&
+                paymentEntity?.order_id &&
+                paymentEntity?.id
+            ) {
+                const result = await walletService.completeTopup({
+                    razorpayOrderId: paymentEntity.order_id,
+                    razorpayPaymentId: paymentEntity.id,
+                    expectedAmountInPaise: Number(paymentEntity.amount),
+                    source: 'RAZORPAY_WEBHOOK'
+                });
+
+                const io = req.app.get('io');
+                if (io && !result.alreadyProcessed) {
+                    io.emit('wallet-balance-updated', {
+                        userId: result.wallet.user.toString(),
+                        wallet: formatWalletResponse(result.wallet)
+                    });
+                }
+            }
+
+            // Razorpay ko hamesha 200 OK bhejna zaroori hai warna wo 24 hours tak retry karta rehta hai
+            return res.status(200).json({ status: 'ok' });
+        } catch (err) {
+            console.error('Webhook processing error:', err);
+            return res.status(500).json({ status: 'error' });
+        }
+    },
+
+    // 7. ADMIN: FREEZE / UNFREEZE SUSPICIOUS WALLET
+    async adminToggleFreeze(req, res, next) {
+        const schema = Joi.object({
+            isFrozen: Joi.boolean().required(),
+            reason: Joi.string().trim().max(200).allow('').optional()
+        });
+
+        const { error, value } = schema.validate(req.body);
+        if (error) return next(error);
+
+        try {
+            const wallet = await Wallet.findOneAndUpdate(
+                { user: req.params.userId },
+                {
+                    $set: {
+                        isFrozen: value.isFrozen,
+                        frozenReason: value.isFrozen
+                            ? value.reason || 'Frozen by Admin security review'
+                            : ''
+                    }
+                },
+                { new: true }
+            );
+
+            if (!wallet) {
+                return next(CustomErrorHandler.notFound('User wallet not found.'));
+            }
+
+            return res.status(200).json({
+                success: true,
+                message: value.isFrozen ? 'Wallet frozen successfully.' : 'Wallet unfrozen successfully.',
+                data: formatWalletResponse(wallet)
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+
+    // 8. ADMIN: LEDGER INTEGRITY AUDIT (Check koi paisa mismatch toh nahi)
+    async adminAuditWallet(req, res, next) {
+        try {
+            const wallet = await Wallet.findOne({ user: req.params.userId }).populate(
+                'user',
+                'full_name name email'
+            );
+            if (!wallet) {
+                return next(CustomErrorHandler.notFound('User wallet not found.'));
+            }
+
+            const [agg] = await WalletTransaction.aggregate([
+                { $match: { wallet: wallet._id, status: 'COMPLETED' } },
+                {
+                    $group: {
+                        _id: null,
+                        totalCredits: {
+                            $sum: { $cond: [{ $eq: ['$type', 'CREDIT'] }, '$amountInPaise', 0] }
+                        },
+                        totalDebits: {
+                            $sum: { $cond: [{ $eq: ['$type', 'DEBIT'] }, '$amountInPaise', 0] }
+                        },
+                        txCount: { $sum: 1 }
+                    }
+                }
+            ]);
+
+            const ledgerCredits = agg?.totalCredits || 0;
+            const ledgerDebits = agg?.totalDebits || 0;
+            const expectedBalanceInPaise = ledgerCredits - ledgerDebits;
+            const isReconciled = expectedBalanceInPaise === wallet.balanceInPaise;
+
+            return res.status(200).json({
+                success: true,
+                data: {
+                    user: wallet.user,
+                    wallet: formatWalletResponse(wallet),
+                    audit: {
+                        isReconciled,
+                        ledgerBalanceInRupees: Number((expectedBalanceInPaise / 100).toFixed(2)),
+                        discrepancyInPaise: wallet.balanceInPaise - expectedBalanceInPaise,
+                        totalCompletedTransactions: agg?.txCount || 0
+                    }
+                }
+            });
+        } catch (err) {
+            return next(err);
+        }
+    }
+};
+
+export default walletController;
