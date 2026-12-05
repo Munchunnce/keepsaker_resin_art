@@ -39,6 +39,27 @@ const walletSchema = new mongoose.Schema(
             type: Date,
             default: null
         },
+        // Email OTP Forgot-PIN Security Fields (Zero Plaintext Storage)
+        pinResetOtpHash: {
+            type: String,
+            default: null,
+            select: false
+        },
+        pinResetOtpExpiresAt: {
+            type: Date,
+            default: null,
+            select: false
+        },
+        pinResetOtpAttempts: {
+            type: Number,
+            default: 0,
+            select: false
+        },
+        pinResetLastSentAt: {
+            type: Date,
+            default: null,
+            select: false
+        },
         // Admin Kill-Switch (Suspicious activity par wallet instant freeze)
         isFrozen: {
             type: Boolean,
