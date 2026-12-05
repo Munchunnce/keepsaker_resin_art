@@ -305,6 +305,83 @@ const reviewController = {
         } catch (err) {
             return next(err);
         }
+    },
+    // 4. ADMIN OFFICIAL REPLY (Add ya Edit)
+    async replyToReview(req, res, next) {
+        const replySchema = Joi.object({
+            comment: Joi.string().trim().min(2).max(500).required()
+        });
+
+        const { error, value } = replySchema.validate(req.body);
+        if (error) return next(error);
+
+        try {
+            const { reviewId } = req.params;
+            const review = await Review.findById(reviewId);
+
+            if (!review) {
+                return next(CustomErrorHandler.notFound('Review not found!'));
+            }
+
+            const isEditing = Boolean(review.adminReply?.comment);
+
+            review.adminReply = {
+                comment: value.comment,
+                repliedAt: new Date(),
+                repliedBy: req.user._id
+            };
+
+            await review.save();
+
+            // User populate karo taaki frontend card par customer ka naam gayab na ho
+            const populatedReview = await Review.findById(review._id).populate(
+                'user',
+                'name fullName full_name'
+            );
+
+            return res.status(200).json({
+                success: true,
+                message: isEditing
+                    ? 'Studio reply updated successfully! ✨'
+                    : 'Official studio reply posted! 💎',
+                data: populatedReview
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+
+    // 5. ADMIN REPLY DELETE (Sirf reply hatega, customer review nahi)
+    async deleteAdminReply(req, res, next) {
+        try {
+            const { reviewId } = req.params;
+            const review = await Review.findById(reviewId);
+
+            if (!review) {
+                return next(CustomErrorHandler.notFound('Review not found!'));
+            }
+
+            review.adminReply = {
+                comment: null,
+                repliedAt: null,
+                repliedBy: null
+            };
+
+            await review.save();
+
+            const populatedReview = await Review.findById(review._id).populate(
+                'user',
+                'name fullName full_name'
+            );
+
+            return res.status(200).json({
+                success: true,
+                message: 'Studio reply removed.',
+                data: populatedReview
+            });
+        } catch (err) {
+            return next(err);
+        }
     }
 };
 
