@@ -25,3 +25,5 @@ export { default as customArtController } from './order/customArtController.js';
 
 // --- Payment Controller ---
 export { default as paymentController } from './payment/paymentController.js'
+
+export { default as walletController } from './wallet/walletController.js';

@@ -1,6 +1,7 @@
 import express from 'express';
 import http from 'http';
 import { Server } from 'socket.io';
+import jwt from 'jsonwebtoken';
 import { APP_PORT } from './config/index.js';
 import connectDatabase from './config/database.js';
 import routes from './routes/index.js';
@@ -15,23 +16,78 @@ import walletController from './controllers/wallet/walletController.js';
 
 const app = express();
 
+// Reverse Proxy Trust (Render / Railway / Nginx par rate-limiter & req.ip ke liye mandatory)
+app.set('trust proxy', 1);
+
+// Dynamic Allowed Origins (Local + Live Frontend URL)
+const allowedOrigins = [
+    'http://localhost:3000',
+    'http://localhost:5173',
+    process.env.CLIENT_URL
+].filter(Boolean);
+
+// Lightweight Cookie Parser for Socket.IO Handshake (Zero extra dependency)
+const parseCookies = (cookieHeader = '') => {
+    const cookies = {};
+    cookieHeader.split(';').forEach((part) => {
+        const [rawKey, ...rawVal] = part.trim().split('=');
+        if (!rawKey) return;
+        cookies[rawKey] = decodeURIComponent(rawVal.join('='));
+    });
+    return cookies;
+};
+
 // Express app ko HTTP server mein wrap kiya Socket.io ke liye
 const server = http.createServer(app);
 
 // Socket.io Server Setup with CORS
 const io = new Server(server, {
     cors: {
-        origin: ['http://localhost:3000', 'http://localhost:5173'], // React/Vite URLs
-        credentials: true,
+        origin: allowedOrigins,
+        credentials: true
     }
 });
 
-// 'io' instance ko app mein daal diya taaki orderController ise use kar sake
+// ZERO-TRUST SOCKET AUTH MIDDLEWARE
+// Client ka bheja hua userId kabhi trust mat karo — verified JWT se asli userId nikalo
+io.use((socket, next) => {
+    try {
+        const cookies = parseCookies(socket.handshake.headers?.cookie || '');
+        const token =
+            cookies.accessToken ||
+            cookies.token ||
+            cookies.access_token ||
+            socket.handshake.auth?.token;
+
+        if (token && process.env.JWT_SECRET) {
+            const decoded = jwt.verify(token, process.env.JWT_SECRET);
+            const verifiedUserId = decoded?._id || decoded?.id || decoded?.userId;
+            if (verifiedUserId) {
+                socket.userId = String(verifiedUserId);
+                socket.userRole = String(decoded?.role || 'customer').toLowerCase();
+            }
+        }
+    } catch {
+        // Expired/invalid token par connection crash mat karo; bas private room access mat do
+        socket.userId = null;
+    }
+    next();
+});
+
+// 'io' instance ko app mein daal diya taaki wallet/order controllers use kar sakein
 app.set('io', io);
 
 io.on('connection', (socket) => {
     console.log('⚡ User connected to Live Socket:', socket.id);
-    
+
+    // Verified user ko sirf uske apne private room mein auto-join karwao
+    if (socket.userId) {
+        socket.join(`user_${socket.userId}`);
+        if (socket.userRole === 'admin') {
+            socket.join('admins_room');
+        }
+    }
+
     socket.on('disconnect', () => {
         console.log('User disconnected:', socket.id);
     });
@@ -41,25 +97,27 @@ io.on('connection', (socket) => {
 // 1. GLOBAL MIDDLEWARES (Order is important)
 // ==========================================
 
-app.use(helmet()); // Adds extra security headers to protect from common web vulnerabilities
+app.use(helmet());
 
-// CORS configuration - Extremely crucial for React frontend and Cookies
-app.use(cors({
-    origin: ['http://localhost:3000', 'http://localhost:5173'], // React/Vite URLs
-    credentials: true, // THIS IS MANDATORY for HttpOnly Cookies to work across frontend/backend
-}));
+app.use(
+    cors({
+        origin: allowedOrigins,
+        credentials: true
+    })
+);
 
+// Razorpay Webhook MUST stay BEFORE express.json() for raw HMAC signature verification
 app.post(
     '/api/v1/auth/wallet/webhook/razorpay',
-    express.raw({ type: 'application/json' }),
+    express.raw({ type: 'application/json', limit: '1mb' }),
     walletController.handleRazorpayWebhook
 );
 
-app.use(express.json()); // Parses incoming JSON payloads
-app.use(express.urlencoded({ extended: true })); // Parses URL-encoded data
-app.use(cookieParser()); // Allows Express to read req.cookies
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+app.use(cookieParser());
 
-app.use(morgan('dev')); // Logs API requests in the terminal (e.g., POST /api/v1/auth/login 200)
+app.use(morgan('dev'));
 
 // ==========================================
 // 2. ROUTES
@@ -76,16 +134,15 @@ app.use(errorHandler);
 // ==========================================
 const startServer = async () => {
     try {
-        // Ensure Database connects BEFORE opening the server to traffic
         await connectDatabase();
 
         server.listen(APP_PORT, () => {
             console.log(`🚀 Server running on port ${APP_PORT}`);
-            console.log(`⚡ Socket.io is active and listening`);
+            console.log(`⚡ Socket.io is active with private user rooms`);
         });
     } catch (error) {
         console.error('❌ Server startup failed:', error.message);
-        process.exitCode = 1; // Gracefully indicates failure without crashing abruptly
+        process.exitCode = 1;
     }
 };
 
