@@ -55,7 +55,7 @@ const orderSchema = new mongoose.Schema(
         // --- PAYMENT & STATUS ---
         paymentMethod: {
             type: String,
-            enum: ['COD', 'ONLINE'],
+            enum: ['COD', 'ONLINE', 'LUXERESIN_PAY'],
             required: true
         },
         paymentStatus: {
@@ -66,21 +66,51 @@ const orderSchema = new mongoose.Schema(
         transactionId: { type: String, trim: true, default: null },
         utrNumber: { type: String, trim: true, default: null },
 
+        // --- LUXERESIN PAY & INSTANT REFUND AUDIT LINKS ---
+        walletTransactionId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'WalletTransaction',
+            default: null
+        },
+        refundTransactionId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'WalletTransaction',
+            default: null
+        },
+        refundStatus: {
+            type: String,
+            enum: ['NONE', 'REFUNDED_TO_WALLET', 'REFUNDED_TO_SOURCE'],
+            default: 'NONE'
+        },
+        idempotencyKey: {
+            type: String,
+            trim: true,
+            default: undefined
+        },
+
         orderStatus: {
             type: String,
             enum: ['PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'],
             default: 'PLACED'
+        },
+        cancelledAt: {
+            type: Date,
+            default: null
         }
     },
     {
-        timestamps: true,
+        timestamps: true
     }
 );
 
-// Production Indexes (Fast MyOrders, Admin Pagination & UTR Lookup)
+// Production Indexes (Fast MyOrders, Admin Pagination, UTR & Anti-Double-Checkout Lock)
 orderSchema.index({ user: 1, createdAt: -1 });
 orderSchema.index({ createdAt: -1 });
 orderSchema.index({ utrNumber: 1 });
+orderSchema.index(
+    { idempotencyKey: 1 },
+    { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }
+);
 
 const Order = mongoose.model('Order', orderSchema, 'orders');
 
