@@ -28,6 +28,13 @@ const formatWalletResponse = (wallet) => ({
     lifetimeDebitedInRupees: Number(((wallet.lifetimeDebitedInPaise || 0) / 100).toFixed(2)),
     updatedAt: wallet.updatedAt
 });
+    //email masking helper
+const maskEmail = (email = '') => {
+    const [localPart, domain] = String(email).split('@');
+    if (!localPart || !domain) return 'your registered email';
+    const visible = localPart.slice(0, Math.min(2, localPart.length));
+    return `${visible}***@${domain}`;
+};
 
 const walletController = {
     // 1. GET MY WALLET SUMMARY
@@ -129,6 +136,100 @@ const walletController = {
             return res.status(200).json({
                 success: true,
                 message: 'LuxeResin Pay 6-digit PIN secured successfully! 🔐'
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+    // 3B. FORGOT PIN STEP 1: SEND 6-DIGIT OTP TO REGISTERED EMAIL
+    async requestForgotPinOtp(req, res, next) {
+        try {
+            const user = await User.findById(req.user._id).select('full_name name email');
+            if (!user?.email) {
+                return next(
+                    CustomErrorHandler.badRequest('No verified email found on your account.')
+                );
+            }
+
+            const { rawOtp, expiryMinutes } = await walletService.generatePinResetOtp(
+                req.user._id
+            );
+
+            await sendEmail({
+                email: user.email,
+                subject: 'LuxeResin Pay — Your 6-Digit PIN Reset OTP',
+                message: `
+                    <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 24px; border: 1px solid #D4AF37; border-radius: 10px; background-color: #0a0a0a; color: #ffffff;">
+                        <h2 style="color: #D4AF37; text-align: center; margin-bottom: 8px;">LuxeResin Pay Vault</h2>
+                        <p style="color: #cccccc; font-size: 14px;">Hi ${user.full_name || user.name || 'Collector'},</p>
+                        <p style="color: #cccccc; font-size: 14px;">Use this one-time verification code to reset your 6-digit LuxeResin Pay PIN:</p>
+                        <div style="text-align: center; margin: 24px 0;">
+                            <span style="display: inline-block; font-size: 30px; font-weight: bold; letter-spacing: 8px; color: #FCF6BA; background: #1a1508; border: 1px solid #D4AF37; padding: 12px 24px; border-radius: 8px;">
+                                ${rawOtp}
+                            </span>
+                        </div>
+                        <p style="color: #999999; font-size: 12px;">This OTP expires in <strong>${expiryMinutes} minutes</strong> and can only be used once. Never share this code with anyone.</p>
+                        <p style="color: #ff6b6b; font-size: 12px; margin-top: 16px;">If you did not request a PIN reset, please secure your account immediately.</p>
+                    </div>
+                `
+            });
+
+            return res.status(200).json({
+                success: true,
+                message: `6-digit OTP sent to ${maskEmail(user.email)}. Valid for ${expiryMinutes} minutes.`
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+
+    // 3C. FORGOT PIN STEP 2: VERIFY EMAIL OTP & SET NEW 6-DIGIT PIN
+    async resetPinWithOtp(req, res, next) {
+        const schema = Joi.object({
+            otp: Joi.string()
+                .pattern(/^[0-9]{6}$/)
+                .required()
+                .messages({ 'string.pattern.base': 'OTP must be exactly 6 numeric digits.' }),
+            newPin: Joi.string()
+                .pattern(/^[0-9]{6}$/)
+                .required()
+                .messages({ 'string.pattern.base': 'New PIN must be exactly 6 numeric digits.' })
+        });
+
+        const { error, value } = schema.validate(req.body);
+        if (error) return next(error);
+
+        try {
+            await walletService.verifyOtpAndResetPin({
+                userId: req.user._id,
+                otp: value.otp,
+                newPin: value.newPin
+            });
+
+            // Non-blocking security alert email
+            try {
+                const user = await User.findById(req.user._id).select('full_name name email');
+                if (user?.email) {
+                    await sendEmail({
+                        email: user.email,
+                        subject: 'Security Alert — Your LuxeResin Pay PIN Was Reset',
+                        message: `
+                            <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 20px; border: 1px solid #D4AF37; border-radius: 10px;">
+                                <h2 style="color: #D4AF37;">LuxeResin Pay Security Notice</h2>
+                                <p>Hi ${user.full_name || user.name || 'Collector'},</p>
+                                <p>Your 6-digit LuxeResin Pay wallet PIN was successfully reset just now.</p>
+                                <p style="font-size: 12px; color: #777;">If this wasn't you, contact LuxeResin Art support immediately to freeze your wallet.</p>
+                            </div>
+                        `
+                    });
+                }
+            } catch (emailErr) {
+                console.error('PIN reset alert email failed:', emailErr);
+            }
+
+            return res.status(200).json({
+                success: true,
+                message: 'LuxeResin Pay PIN reset successfully! 🔐'
             });
         } catch (err) {
             return next(err);
