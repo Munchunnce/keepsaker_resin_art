@@ -40,6 +40,23 @@ const reviewSchema = new mongoose.Schema(
             url: { type: String, default: null },
             publicId: { type: String, default: null },
             duration: { type: Number, default: 0 }
+        },
+        adminReply: {
+            comment: {
+                type: String,
+                trim: true,
+                maxLength: 500,
+                default: null
+            },
+            repliedAt: {
+                type: Date,
+                default: null
+            },
+            repliedBy: {
+                type: mongoose.Schema.Types.ObjectId,
+                ref: 'User',
+                default: null
+            }
         }
     },
     { timestamps: true }
