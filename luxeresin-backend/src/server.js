@@ -11,6 +11,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
+import walletController from './controllers/wallet/walletController.js';
 
 const app = express();
 
@@ -47,6 +48,12 @@ app.use(cors({
     origin: ['http://localhost:3000', 'http://localhost:5173'], // React/Vite URLs
     credentials: true, // THIS IS MANDATORY for HttpOnly Cookies to work across frontend/backend
 }));
+
+app.post(
+    '/api/v1/auth/wallet/webhook/razorpay',
+    express.raw({ type: 'application/json' }),
+    walletController.handleRazorpayWebhook
+);
 
 app.use(express.json()); // Parses incoming JSON payloads
 app.use(express.urlencoded({ extended: true })); // Parses URL-encoded data
