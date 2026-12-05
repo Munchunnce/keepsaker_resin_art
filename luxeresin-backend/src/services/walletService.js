@@ -414,7 +414,8 @@ const walletService = {
         referenceOrderId = null,
         referenceModel = null,
         description = 'Order Payment via LuxeResin Pay',
-        externalSession = null
+        externalSession = null,
+        skipPinVerification = false
     }) {
         if (!Number.isInteger(amountInPaise) || amountInPaise <= 0) {
             throw CustomErrorHandler.badRequest('Invalid debit amount.');
@@ -425,7 +426,10 @@ const walletService = {
         }
 
         // PIN check hamesha transaction ke bahar (wrong attempts kabhi rollback na hon)
-        await this.verifyPin(userId, pin);
+        if (!skipPinVerification) {
+            await this.verifyPin(userId, pin);
+        }
+        // await this.verifyPin(userId, pin);
 
         const wallet = await this.getOrCreateWallet(userId);
         if (wallet.isFrozen) {
