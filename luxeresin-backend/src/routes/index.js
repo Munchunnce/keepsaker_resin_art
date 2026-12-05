@@ -7,6 +7,8 @@ import reviewController from "../controllers/product/reviewController.js";
 import dashboardController from "../controllers/admin/dashboardController.js";
 import { forgotPasswordLimiter, resetPasswordLimiter } from "../middlewares/rateLimiter.js";
 import { uploadReviewMedia } from '../middlewares/reviewUpload.js';
+import rateLimit from 'express-rate-limit';
+import walletController from '../controllers/wallet/walletController.js';
 
 
 const router = express.Router();
@@ -14,6 +16,14 @@ const router = express.Router();
 // Multer Configuration (Image ko 1 second ke liye yahan rakhega)
 const upload = multer({ dest: 'uploads/' });
 
+// Brute-force & Top-Up Spam Limiter
+const walletSensitiveLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: 'Too many wallet requests. Please try again after 15 minutes.' }
+});
 // --- Auth Routes ---
 router.post('/register', registerController.register);
 router.post('/login', loginController.login);
@@ -57,6 +67,17 @@ router.delete('/cart/items/:itemId', auth, cartController.removeItem);
 // --- payment ---
 router.post('/payment/create', auth, paymentController.createRazorpayOrder);
 router.post('/payment/verify', auth, paymentController.verifyPayment);
+
+// --- LUXERESIN PAY (WALLET) ROUTES ---
+router.get('/wallet', auth, walletController.getMyWallet);
+router.get('/wallet/passbook', auth, walletController.getPassbook);
+router.post('/wallet/pin', auth, walletSensitiveLimiter, walletController.setupPin);
+router.post('/wallet/topup/create', auth, walletSensitiveLimiter, walletController.createTopupOrder);
+router.post('/wallet/topup/verify', auth, walletSensitiveLimiter, walletController.verifyTopup);
+
+// Admin Security & Ledger Reconciliation
+router.put('/admin/wallet/:userId/freeze', auth, admin, walletController.adminToggleFreeze);
+router.get('/admin/wallet/:userId/audit', auth, admin, walletController.adminAuditWallet);
 
 // --- Order Routes ---
 router.post('/order/checkout', auth, orderController.placeOrder);
