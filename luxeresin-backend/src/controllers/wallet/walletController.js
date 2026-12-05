@@ -250,8 +250,7 @@ const walletController = {
             // Live Socket Balance Sync
             const io = req.app.get('io');
             if (io && !result.alreadyProcessed) {
-                io.emit('wallet-balance-updated', {
-                    userId: req.user._id.toString(),
+                io.to(`user_${req.user._id.toString()}`).emit('wallet-balance-updated', {
                     wallet: formattedWallet
                 });
             }
@@ -349,8 +348,7 @@ const walletController = {
 
                 const io = req.app.get('io');
                 if (io && !result.alreadyProcessed) {
-                    io.emit('wallet-balance-updated', {
-                        userId: result.wallet.user.toString(),
+                    io.to(`user_${result.wallet.user.toString()}`).emit('wallet-balance-updated', {
                         wallet: formatWalletResponse(result.wallet)
                     });
                 }
