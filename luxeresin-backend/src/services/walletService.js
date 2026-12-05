@@ -405,6 +405,7 @@ const walletService = {
     },
 
     // 7. ACID ATOMIC DEBIT FOR CHECKOUT (Race-Condition & Crash Proof — Phase 2 Ready)
+    // 7. ACID ATOMIC DEBIT FOR CHECKOUT (Deadlock-Free)
     async debitWallet({
         userId,
         amountInPaise,
@@ -425,30 +426,35 @@ const walletService = {
             throw CustomErrorHandler.badRequest('Idempotency key is required for wallet debit.');
         }
 
-        // PIN check hamesha transaction ke bahar (wrong attempts kabhi rollback na hon)
         if (!skipPinVerification) {
             await this.verifyPin(userId, pin);
         }
-        // await this.verifyPin(userId, pin);
 
-        const wallet = await this.getOrCreateWallet(userId);
-        if (wallet.isFrozen) {
-            throw CustomErrorHandler.unAuthorized(
-                'Your LuxeResin Pay wallet is frozen. Please contact support.'
-            );
+        // Sirf tabhi getOrCreateWallet chalao jab koi outer ACID session active NA ho
+        if (!externalSession) {
+            await this.getOrCreateWallet(userId);
         }
 
         try {
             return await runInTransaction(externalSession, async (session) => {
+                const wallet = await Wallet.findOne({ user: userId }).session(session);
+                if (!wallet) {
+                    throw CustomErrorHandler.notFound('LuxeResin Pay wallet not found.');
+                }
+                if (wallet.isFrozen) {
+                    throw CustomErrorHandler.unAuthorized(
+                        'Your LuxeResin Pay wallet is frozen. Please contact support.'
+                    );
+                }
+
                 // Step A: Idempotency check
                 const existingTx = await WalletTransaction.findOne({ idempotencyKey }).session(
                     session
                 );
                 if (existingTx?.status === 'COMPLETED') {
-                    const freshWallet = await Wallet.findById(wallet._id).session(session);
                     return {
                         alreadyProcessed: true,
-                        wallet: freshWallet,
+                        wallet,
                         transaction: existingTx
                     };
                 }
@@ -466,7 +472,7 @@ const walletService = {
                             lifetimeDebitedInPaise: amountInPaise
                         }
                     },
-                    { new: true, session }
+                    { returnDocument: 'after', session }
                 );
 
                 if (!updatedWallet) {
@@ -478,8 +484,7 @@ const walletService = {
                 const balanceAfterInPaise = updatedWallet.balanceInPaise;
                 const balanceBeforeInPaise = balanceAfterInPaise + amountInPaise;
 
-                // Step C: Immutable Ledger Entry (Array syntax mandatory for Mongoose + session)
-                // Agar concurrent duplicate idempotencyKey par 11000 aaya, toh Step B auto-rollback hoga!
+                // Step C: Immutable Ledger Entry
                 const [completedTx] = await WalletTransaction.create(
                     [
                         {
@@ -507,11 +512,10 @@ const walletService = {
                 };
             });
         } catch (err) {
-            // Simultaneous duplicate request race handle (sirf jab local session ho)
             if (err.code === 11000 && !externalSession) {
                 const existing = await WalletTransaction.findOne({ idempotencyKey });
                 if (existing?.status === 'COMPLETED') {
-                    const freshWallet = await Wallet.findById(wallet._id);
+                    const freshWallet = await Wallet.findOne({ user: userId });
                     return { alreadyProcessed: true, wallet: freshWallet, transaction: existing };
                 }
             }
@@ -519,7 +523,7 @@ const walletService = {
         }
     },
 
-    // 8. ACID INSTANT REFUND TO WALLET (Idempotent — Phase 2 Order Cancel Ready)
+    // 8. ACID INSTANT REFUND TO WALLET (Deadlock-Free)
     async creditRefundToWallet({
         userId,
         amountInPaise,
@@ -537,18 +541,24 @@ const walletService = {
             throw CustomErrorHandler.badRequest('Idempotency key is required for refund.');
         }
 
-        const wallet = await this.getOrCreateWallet(userId);
+        if (!externalSession) {
+            await this.getOrCreateWallet(userId);
+        }
 
         try {
             return await runInTransaction(externalSession, async (session) => {
+                const wallet = await Wallet.findOne({ user: userId }).session(session);
+                if (!wallet) {
+                    throw CustomErrorHandler.notFound('LuxeResin Pay wallet not found.');
+                }
+
                 const existingTx = await WalletTransaction.findOne({ idempotencyKey }).session(
                     session
                 );
                 if (existingTx?.status === 'COMPLETED') {
-                    const freshWallet = await Wallet.findById(wallet._id).session(session);
                     return {
                         alreadyProcessed: true,
-                        wallet: freshWallet,
+                        wallet,
                         transaction: existingTx
                     };
                 }
@@ -561,7 +571,7 @@ const walletService = {
                             lifetimeCreditedInPaise: amountInPaise
                         }
                     },
-                    { new: true, session }
+                    { returnDocument: 'after', session }
                 );
 
                 const balanceAfterInPaise = updatedWallet.balanceInPaise;
@@ -597,7 +607,7 @@ const walletService = {
             if (err.code === 11000 && !externalSession) {
                 const existing = await WalletTransaction.findOne({ idempotencyKey });
                 if (existing?.status === 'COMPLETED') {
-                    const freshWallet = await Wallet.findById(wallet._id);
+                    const freshWallet = await Wallet.findOne({ user: userId });
                     return { alreadyProcessed: true, wallet: freshWallet, transaction: existing };
                 }
             }

@@ -7,8 +7,9 @@ import {
     verifyCustomArtPayment,
     updateCustomArtLive
 } from '../features/customArt/customArtSlice';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import axiosInstance from '../services/axiosInstance';
+import WalletPinModal from '../components/wallet/WalletPinModal';
 import toast from 'react-hot-toast';
 import { io } from 'socket.io-client';
 
@@ -86,9 +87,16 @@ const MyOrders = () => {
     const [orderToCancel, setOrderToCancel] = useState(null);
     const [cancellingOrderId, setCancellingOrderId] = useState(null);
 
-    // RAZORPAY BESPOKE CHECKOUT MODAL STATES
+    // BESPOKE CHECKOUT MODAL STATES (Razorpay + LuxeResin Pay)
     const [selectedRequest, setSelectedRequest] = useState(null);
+    const [bespokePaymentMethod, setBespokePaymentMethod] = useState('LUXERESIN_PAY');
     const [processingPayment, setProcessingPayment] = useState(false);
+
+    // LUXERESIN PAY WALLET STATES
+    const [wallet, setWallet] = useState(null);
+    const [walletLoading, setWalletLoading] = useState(true);
+    const [pinModalOpen, setPinModalOpen] = useState(false);
+    const [pinModalMode, setPinModalMode] = useState('PAY');
 
     const { user } = useSelector((state) => state.auth);
     const { myOrders = [], loading: ordersLoading, error: ordersError } = useSelector((state) => state.order);
@@ -106,11 +114,40 @@ const MyOrders = () => {
         pincode: savedAddress.pincode || ''
     });
 
-    // 1. INITIAL DATA FETCH
+    const refreshWallet = async () => {
+        try {
+            const res = await axiosInstance.get('/wallet');
+            setWallet(res.data?.data || null);
+        } catch {
+            setWallet(null);
+        } finally {
+            setWalletLoading(false);
+        }
+    };
+
+    // 1. INITIAL DATA FETCH (Orders, Bespoke & Live Wallet)
     useEffect(() => {
         dispatch(fetchMyOrders());
         dispatch(fetchMyCustomRequests());
     }, [dispatch]);
+
+    useEffect(() => {
+        let isMounted = true;
+        const loadWallet = async () => {
+            try {
+                const res = await axiosInstance.get('/wallet');
+                if (isMounted) setWallet(res.data?.data || null);
+            } catch {
+                if (isMounted) setWallet(null);
+            } finally {
+                if (isMounted) setWalletLoading(false);
+            }
+        };
+        loadWallet();
+        return () => {
+            isMounted = false;
+        };
+    }, []);
 
     // 2. USER-SCOPED LIVE SOCKET.IO (Standard + Bespoke Updates)
     useEffect(() => {
@@ -151,7 +188,7 @@ const MyOrders = () => {
         };
     }, [dispatch, currentUserId]);
 
-    // CUSTOMER ORDER CANCEL HANDLER
+    // CUSTOMER ORDER CANCEL HANDLER (Instant Wallet Refund Ready)
     const handleConfirmCancelOrder = async () => {
         if (!orderToCancel || cancellingOrderId) return;
 
@@ -164,8 +201,12 @@ const MyOrders = () => {
                 dispatch(updateOrderLive(updatedOrder));
             }
 
+            if (Number(data?.refundedAmountInRupees) > 0) {
+                refreshWallet();
+            }
+
             toast.success(
-                `Order #${orderToCancel._id.slice(-8).toUpperCase()} cancelled successfully.`,
+                data?.message || `Order #${orderToCancel._id.slice(-8).toUpperCase()} cancelled successfully.`,
                 { id: `order-${orderToCancel._id}-CANCELLED` }
             );
             setOrderToCancel(null);
@@ -178,13 +219,10 @@ const MyOrders = () => {
 
     const handleOpenPaymentModal = (req) => {
         setSelectedRequest(req);
+        refreshWallet();
     };
 
-    // 100% FULL PREPAID RAZORPAY PAYMENT HANDLER
-    const handlePayWithRazorpay = async (e) => {
-        e.preventDefault();
-        if (processingPayment || !selectedRequest) return;
-
+    const getValidatedBespokeAddress = () => {
         const cleanAddress = {
             fullName: shippingAddress.fullName.trim(),
             phone: shippingAddress.phone.trim(),
@@ -194,15 +232,84 @@ const MyOrders = () => {
         };
 
         if (!cleanAddress.fullName || !cleanAddress.address || !cleanAddress.city) {
-            return toast.error('Please fill complete delivery address!');
+            toast.error('Please fill complete delivery address!');
+            return null;
         }
         if (!/^[0-9]{10}$/.test(cleanAddress.phone)) {
-            return toast.error('Phone number must be exactly 10 digits!');
+            toast.error('Phone number must be exactly 10 digits!');
+            return null;
         }
         if (!/^[0-9]{6}$/.test(cleanAddress.pincode)) {
-            return toast.error('Pincode must be exactly 6 digits!');
+            toast.error('Pincode must be exactly 6 digits!');
+            return null;
+        }
+        return cleanAddress;
+    };
+
+    // BESPOKE LUXERESIN PAY 6-DIGIT PIN AUTHORIZATION
+    const handleBespokeWalletConfirm = async (walletPin) => {
+        if (!selectedRequest) return;
+        const cleanAddress = getValidatedBespokeAddress();
+        if (!cleanAddress) return;
+
+        try {
+            setProcessingPayment(true);
+            const res = await axiosInstance.post(`/custom-art/${selectedRequest._id}/pay-wallet`, {
+                walletPin,
+                shippingAddress: cleanAddress
+            });
+
+            if (res.data?.data) {
+                dispatch(updateCustomArtLive(res.data.data));
+            }
+            refreshWallet();
+            setPinModalOpen(false);
+            setSelectedRequest(null);
+            toast.success(
+                res.data?.message || 'Full Payment Verified via LuxeResin Pay! 🎉'
+            );
+        } catch (error) {
+            toast.error(getErrorMessage(error, 'LuxeResin Pay payment failed.'));
+        } finally {
+            setProcessingPayment(false);
+        }
+    };
+
+    // 100% FULL PREPAID BESPOKE PAYMENT SUBMIT (LuxeResin Pay OR Razorpay)
+    const handleBespokeCheckoutSubmit = async (e) => {
+        e.preventDefault();
+        if (processingPayment || !selectedRequest) return;
+
+        const cleanAddress = getValidatedBespokeAddress();
+        if (!cleanAddress) return;
+
+        // BRANCH 1: LUXERESIN PAY (1-TAP PIN)
+        if (bespokePaymentMethod === 'LUXERESIN_PAY') {
+            const payable = Number(selectedRequest.estimatedPrice) || 0;
+            const balance = Number(wallet?.balanceInRupees || 0);
+
+            if (walletLoading || !wallet) {
+                return toast.error('Loading LuxeResin Pay vault... please wait a moment.');
+            }
+            if (wallet.isFrozen) {
+                return toast.error('Your LuxeResin Pay wallet is frozen. Please use Razorpay.');
+            }
+            if (balance < payable) {
+                return toast.error('Insufficient LuxeResin Pay balance. Please add money first.');
+            }
+
+            if (!wallet.pinSet) {
+                setPinModalMode('SETUP');
+                setPinModalOpen(true);
+                return;
+            }
+
+            setPinModalMode('PAY');
+            setPinModalOpen(true);
+            return;
         }
 
+        // BRANCH 2: EXISTING RAZORPAY FLOW (100% UNTOUCHED)
         try {
             setProcessingPayment(true);
 
@@ -213,7 +320,6 @@ const MyOrders = () => {
                 return;
             }
 
-            // Step 1: Backend par 100% quote amount lock karke Razorpay Order banayein
             const orderPayload = await dispatch(
                 createCustomArtPaymentOrder({
                     id: selectedRequest._id,
@@ -228,7 +334,6 @@ const MyOrders = () => {
                 throw new Error('Payment gateway initialization failed.');
             }
 
-            // Step 2: Razorpay Checkout Popup Open Karein (UPI QR, PhonePe, GPay, Paytm, Cards)
             const options = {
                 key: razorpayKey,
                 amount: razorpayOrder.amount,
@@ -249,7 +354,6 @@ const MyOrders = () => {
                 },
                 handler: async (response) => {
                     try {
-                        // Step 3: Server-side HMAC SHA-256 Signature Verify Karein
                         await dispatch(
                             verifyCustomArtPayment({
                                 id: selectedRequest._id,
@@ -310,6 +414,8 @@ const MyOrders = () => {
     }
 
     const fullPayableAmount = selectedRequest ? Number(selectedRequest.estimatedPrice) || 0 : 0;
+    const walletBalance = Number(wallet?.balanceInRupees || 0);
+    const hasSufficientWalletBalance = walletBalance >= fullPayableAmount;
 
     return (
         <div className="bg-[#050505] min-h-screen py-12 md:py-20 text-gray-300 relative overflow-x-clip">
@@ -392,7 +498,8 @@ const MyOrders = () => {
                                 const isActiveGoldStatus = status === 'PLACED' || status === 'PROCESSING';
                                 const canCancel = status === 'PLACED' || status === 'PROCESSING';
                                 const isPaid = order.paymentStatus === 'COMPLETED';
-                                const txnRef = order.transactionId || order.utrNumber;
+                                const isRefundedToWallet = order.refundStatus === 'REFUNDED_TO_WALLET';
+                                const txnRef = order.utrNumber || order.transactionId;
 
                                 return (
                                     <div
@@ -411,6 +518,14 @@ const MyOrders = () => {
                                                     <span className="px-2.5 py-1 text-[9px] font-black uppercase tracking-widest rounded-sm bg-white/5 border border-white/10 text-gray-300">
                                                         {order.paymentMethod || 'COD'} • {order.paymentStatus || 'PENDING'}
                                                     </span>
+                                                    {isRefundedToWallet && (
+                                                        <Link
+                                                            to="/luxeresin-pay"
+                                                            className="px-2.5 py-1 text-[9px] font-black uppercase tracking-widest rounded-sm bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25 transition-colors"
+                                                        >
+                                                            ⚡ Refunded to LuxeResin Pay
+                                                        </Link>
+                                                    )}
                                                 </div>
                                             </div>
 
@@ -505,7 +620,7 @@ const MyOrders = () => {
                                                     </p>
                                                 )}
 
-                                                {txnRef && isPaid && (
+                                                {txnRef && (isPaid || isRefundedToWallet) && (
                                                     <p className="text-[10px] font-mono text-gray-500">
                                                         TXN: {txnRef}
                                                     </p>
@@ -539,7 +654,7 @@ const MyOrders = () => {
                                                     </span>
                                                 </div>
                                                 <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-1">
-                                                    {isPaid ? 'Total Paid' : 'Total Payable'}
+                                                    {isRefundedToWallet ? 'Refunded to Wallet' : isPaid ? 'Total Paid' : 'Total Payable'}
                                                 </p>
                                                 <p className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] tracking-tight">
                                                     ₹{Number(order.finalTotal || 0).toLocaleString('en-IN')}
@@ -685,7 +800,7 @@ const MyOrders = () => {
                                                         )}
                                                     </div>
 
-                                                    {/* BUTTON: Opens 100% Prepaid Razorpay Modal */}
+                                                    {/* BUTTON: Opens 100% Prepaid Checkout Modal (LuxeResin Pay + Razorpay) */}
                                                     {req.status === 'ACCEPTED' && estimatedPrice > 0 && !isFullyPaid && (
                                                         <button
                                                             type="button"
@@ -704,7 +819,7 @@ const MyOrders = () => {
                                                             </p>
                                                             {paymentRef && (
                                                                 <p className="text-[10px] font-mono text-gray-500 mt-0.5">
-                                                                    Payment ID: {paymentRef}
+                                                                    Ref: {paymentRef}
                                                                 </p>
                                                             )}
                                                             <p className="text-[11px] font-bold text-gray-300 mt-1.5">
@@ -806,8 +921,8 @@ const MyOrders = () => {
                         </p>
 
                         {orderToCancel.paymentStatus === 'COMPLETED' && (
-                            <div className="mt-4 p-3 rounded-lg bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[11px] text-[#FCF6BA]">
-                                Prepaid order ke liye refund aapke original payment method par 5–7 business days mein process ho jayega.
+                            <div className="mt-4 p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-300">
+                                ⚡ Prepaid order cancel karne par ₹{Number(orderToCancel.finalTotal || 0).toLocaleString('en-IN')} turant aapke <strong>LuxeResin Pay</strong> wallet mein instant refund ho jayega!
                             </div>
                         )}
 
@@ -833,7 +948,7 @@ const MyOrders = () => {
                 </div>
             )}
 
-            {/* 100% FULL PREPAID RAZORPAY BESPOKE CHECKOUT MODAL */}
+            {/* 100% FULL PREPAID BESPOKE CHECKOUT MODAL (LUXERESIN PAY + RAZORPAY) */}
             {selectedRequest && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 overflow-y-auto">
                     <div className="bg-gradient-to-b from-[#111111] to-[#070707] border border-[#D4AF37]/40 border-t-[#FCF6BA]/35 rounded-2xl max-w-3xl w-full p-6 sm:p-8 text-white shadow-[0_30px_80px_rgba(0,0,0,0.95),0_0_50px_rgba(212,175,55,0.18)] relative my-8">
@@ -856,7 +971,7 @@ const MyOrders = () => {
                             </h3>
                         </div>
 
-                        <form onSubmit={handlePayWithRazorpay} className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                        <form onSubmit={handleBespokeCheckoutSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-8">
                             {/* LEFT COLUMN: DELIVERY ADDRESS */}
                             <div className="space-y-4">
                                 <h4 className="text-xs font-black uppercase tracking-[0.2em] text-gray-400 mb-2">
@@ -955,9 +1070,9 @@ const MyOrders = () => {
                                 </div>
                             </div>
 
-                            {/* RIGHT COLUMN: RAZORPAY 100% PREPAID SUMMARY */}
-                            <div className="flex flex-col justify-between bg-[#0a0a0a] p-5 rounded-xl border border-white/10 space-y-5">
-                                <div className="space-y-4">
+                            {/* RIGHT COLUMN: PAYMENT METHOD & SUMMARY */}
+                            <div className="flex flex-col justify-between bg-[#0a0a0a] p-5 rounded-xl border border-white/10 space-y-4">
+                                <div className="space-y-3.5">
                                     <div className="flex justify-between items-center">
                                         <h4 className="text-xs font-black uppercase tracking-[0.2em] text-[#D4AF37]">
                                             2. Secure Payment
@@ -967,7 +1082,7 @@ const MyOrders = () => {
                                         </span>
                                     </div>
 
-                                    <div className="bg-[#050505] p-4 rounded-xl border border-[#D4AF37]/25 space-y-2.5">
+                                    <div className="bg-[#050505] p-4 rounded-xl border border-[#D4AF37]/25 space-y-2">
                                         <div className="flex justify-between text-xs text-gray-400">
                                             <span>Custom Art Quotation</span>
                                             <span className="font-bold text-white">
@@ -978,7 +1093,7 @@ const MyOrders = () => {
                                             <span>Insured Packaging & Delivery</span>
                                             <span className="font-bold text-emerald-400">Included</span>
                                         </div>
-                                        <div className="border-t border-white/10 pt-2.5 flex justify-between items-center">
+                                        <div className="border-t border-white/10 pt-2 flex justify-between items-center">
                                             <span className="text-[11px] font-black uppercase tracking-wider text-gray-300">
                                                 Total Payable Now
                                             </span>
@@ -988,26 +1103,93 @@ const MyOrders = () => {
                                         </div>
                                     </div>
 
-                                    <div className="bg-white/[0.03] border border-white/10 rounded-xl p-4 space-y-2 text-[11px] text-gray-300">
-                                        <p className="font-black text-[#FCF6BA] uppercase tracking-wider text-[10px]">
-                                            🔒 Instant Razorpay Checkout
-                                        </p>
-                                        <p className="text-gray-400 leading-relaxed">
-                                            Pay via <strong>UPI QR (PhonePe, Google Pay, Paytm)</strong>, Credit/Debit Cards, or Netbanking with instant automatic verification.
-                                        </p>
-                                        <p className="text-[10px] text-amber-300/90 pt-1">
-                                            Note: Bespoke handcrafted commissions are 100% prepaid & non-refundable once crafting begins. Work-in-progress photos & dispatch video will be shared with you.
-                                        </p>
+                                    {/* PAYMENT OPTIONS: LUXERESIN PAY vs RAZORPAY */}
+                                    <div className="space-y-2.5">
+                                        <label
+                                            className={`flex items-start justify-between gap-2 p-3.5 rounded-xl border cursor-pointer transition-all ${
+                                                bespokePaymentMethod === 'LUXERESIN_PAY'
+                                                    ? 'bg-[#171308] border-[#D4AF37]'
+                                                    : 'bg-[#050505] border-white/10 hover:border-[#D4AF37]/40'
+                                            }`}
+                                        >
+                                            <div className="flex items-start gap-2.5">
+                                                <input
+                                                    type="radio"
+                                                    name="bespokePayment"
+                                                    checked={bespokePaymentMethod === 'LUXERESIN_PAY'}
+                                                    onChange={() => setBespokePaymentMethod('LUXERESIN_PAY')}
+                                                    className="mt-1 accent-[#D4AF37] cursor-pointer"
+                                                />
+                                                <div>
+                                                    <p className="text-xs font-black text-[#FCF6BA]">
+                                                        ✦ LuxeResin Pay (1-Tap PIN)
+                                                    </p>
+                                                    <p className="text-[11px] text-gray-400 mt-0.5">
+                                                        Balance:{' '}
+                                                        <span
+                                                            className={`font-bold ${
+                                                                hasSufficientWalletBalance
+                                                                    ? 'text-emerald-400'
+                                                                    : 'text-amber-400'
+                                                            }`}
+                                                        >
+                                                            {walletLoading
+                                                                ? 'Checking...'
+                                                                : `₹${walletBalance.toLocaleString('en-IN')}`}
+                                                        </span>
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            {!walletLoading && !hasSufficientWalletBalance && (
+                                                <Link
+                                                    to="/luxeresin-pay"
+                                                    onClick={(e) => e.stopPropagation()}
+                                                    className="shrink-0 px-2.5 py-1 rounded-sm bg-[#D4AF37] text-black text-[9px] font-black uppercase tracking-wider"
+                                                >
+                                                    + Add
+                                                </Link>
+                                            )}
+                                        </label>
+
+                                        <label
+                                            className={`flex items-start gap-2.5 p-3.5 rounded-xl border cursor-pointer transition-all ${
+                                                bespokePaymentMethod === 'RAZORPAY'
+                                                    ? 'bg-[#171308] border-[#D4AF37]'
+                                                    : 'bg-[#050505] border-white/10 hover:border-white/25'
+                                            }`}
+                                        >
+                                            <input
+                                                type="radio"
+                                                name="bespokePayment"
+                                                checked={bespokePaymentMethod === 'RAZORPAY'}
+                                                onChange={() => setBespokePaymentMethod('RAZORPAY')}
+                                                className="mt-1 accent-[#D4AF37] cursor-pointer"
+                                            />
+                                            <div>
+                                                <p className="text-xs font-black text-white">
+                                                    Razorpay (UPI / Cards / Netbanking)
+                                                </p>
+                                                <p className="text-[11px] text-gray-400 mt-0.5">
+                                                    PhonePe, Google Pay, Paytm & Cards
+                                                </p>
+                                            </div>
+                                        </label>
                                     </div>
                                 </div>
 
                                 <button
                                     type="submit"
-                                    disabled={processingPayment}
+                                    disabled={
+                                        processingPayment ||
+                                        (bespokePaymentMethod === 'LUXERESIN_PAY' &&
+                                            (!hasSufficientWalletBalance || wallet?.isFrozen))
+                                    }
                                     className="w-full py-4 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black font-black uppercase tracking-[0.2em] text-xs rounded-sm shadow-[0_10px_25px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(255,255,255,0.65)] hover:-translate-y-0.5 transition-all cursor-pointer disabled:opacity-50"
                                 >
                                     {processingPayment
-                                        ? 'Opening Razorpay...'
+                                        ? 'Processing Secure Payment...'
+                                        : bespokePaymentMethod === 'LUXERESIN_PAY'
+                                        ? `Pay ₹${fullPayableAmount.toLocaleString('en-IN')} via LuxeResin Pay`
                                         : `Pay ₹${fullPayableAmount.toLocaleString('en-IN')} via Razorpay`}
                                 </button>
                             </div>
@@ -1015,6 +1197,21 @@ const MyOrders = () => {
                     </div>
                 </div>
             )}
+
+            {/* LUXERESIN PAY 6-DIGIT PIN MODAL (BESPOKE PAYMENT) */}
+            <WalletPinModal
+                isOpen={pinModalOpen}
+                onClose={() => setPinModalOpen(false)}
+                mode={pinModalMode}
+                amountInRupees={fullPayableAmount}
+                title="Authorize Bespoke Payment"
+                onConfirmPin={handleBespokeWalletConfirm}
+                onPinUpdated={async () => {
+                    await refreshWallet();
+                    setPinModalMode('PAY');
+                    setPinModalOpen(true);
+                }}
+            />
         </div>
     );
 };
