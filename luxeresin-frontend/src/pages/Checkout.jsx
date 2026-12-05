@@ -1,9 +1,10 @@
-import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useEffect, useRef } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import { placeOrder } from "../features/order/orderSlice";
 import { clearCartOnLogout, fetchCart } from "../features/cart/cartSlice";
 import axiosInstance from "../services/axiosInstance";
+import WalletPinModal from "../components/wallet/WalletPinModal";
 import toast from "react-hot-toast";
 
 // Razorpay script safely load karega (duplicate script injection prevent karta hai)
@@ -90,6 +91,14 @@ const Checkout = () => {
   const [paymentMethod, setPaymentMethod] = useState("COD");
   const [processingPayment, setProcessingPayment] = useState(false);
 
+  // LuxeResin Pay States & Anti-Double-Checkout Lock
+  const checkoutAttemptKeyRef = useRef(crypto.randomUUID());
+  const pendingAddressRef = useRef(null);
+  const [wallet, setWallet] = useState(null);
+  const [walletLoading, setWalletLoading] = useState(true);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinModalMode, setPinModalMode] = useState("PAY");
+
   const {
     cart,
     loading: cartLoading,
@@ -105,6 +114,36 @@ const Checkout = () => {
       dispatch(fetchCart());
     }
   }, [cart, cartLoading, dispatch, isOrderSuccess]);
+
+  // Live LuxeResin Pay wallet balance fetch (ESLint-safe)
+  const refreshWallet = async () => {
+    try {
+      const res = await axiosInstance.get("/wallet");
+      setWallet(res.data?.data || null);
+    } catch {
+      setWallet(null);
+    } finally {
+      setWalletLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    let isMounted = true;
+    const loadWallet = async () => {
+      try {
+        const res = await axiosInstance.get("/wallet");
+        if (isMounted) setWallet(res.data?.data || null);
+      } catch {
+        if (isMounted) setWallet(null);
+      } finally {
+        if (isMounted) setWalletLoading(false);
+      }
+    };
+    loadWallet();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   const items = cart?.items || [];
 
@@ -125,6 +164,9 @@ const Checkout = () => {
   const shipping = finalSubtotal >= 5000 || finalSubtotal === 0 ? 0 : 250;
   const total = finalSubtotal + shipping;
 
+  const walletBalance = Number(wallet?.balanceInRupees || 0);
+  const hasSufficientWalletBalance = walletBalance >= total;
+
   const userData = user?.user || user?.data || user;
   const existingAddress = userData?.address || {};
 
@@ -139,13 +181,18 @@ const Checkout = () => {
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
-    // Phone & Pincode mein sirf digits allow karo
     if (name === "phone") {
-      setFormData((prev) => ({ ...prev, phone: value.replace(/\D/g, "").slice(0, 10) }));
+      setFormData((prev) => ({
+        ...prev,
+        phone: value.replace(/\D/g, "").slice(0, 10),
+      }));
       return;
     }
     if (name === "pincode") {
-      setFormData((prev) => ({ ...prev, pincode: value.replace(/\D/g, "").slice(0, 6) }));
+      setFormData((prev) => ({
+        ...prev,
+        pincode: value.replace(/\D/g, "").slice(0, 6),
+      }));
       return;
     }
     setFormData((prev) => ({ ...prev, [name]: value }));
@@ -159,6 +206,37 @@ const Checkout = () => {
     city: formData.city.trim(),
     state: formData.state.trim(),
   });
+
+  // LUXERESIN PAY — 6-DIGIT PIN AUTHORIZATION CALLBACK
+  const handleWalletCheckoutConfirm = async (walletPin) => {
+    const cleanAddress = pendingAddressRef.current || getSanitizedAddress();
+    try {
+      setProcessingPayment(true);
+      const res = await axiosInstance.post("/order/checkout", {
+        shippingAddress: cleanAddress,
+        paymentMethod: "LUXERESIN_PAY",
+        couponCode: appliedCoupon || null,
+        walletPin,
+        idempotencyKey: checkoutAttemptKeyRef.current,
+      });
+
+      // Order confirm -> naya attempt key reset karo & cart clear karo
+      checkoutAttemptKeyRef.current = crypto.randomUUID();
+      setPinModalOpen(false);
+      setIsOrderSuccess(true);
+      dispatch(clearCartOnLogout());
+      toast.success(
+        res.data?.message || "Paid instantly via LuxeResin Pay! ⚡"
+      );
+      navigate("/my-orders");
+    } catch (err) {
+      toast.error(
+        getErrorMessage(err, "LuxeResin Pay checkout failed. Please try again.")
+      );
+      setProcessingPayment(false);
+      // Galat PIN par modal khula rahega taaki customer retry kar sake
+    }
+  };
 
   // 1. Validation Check before triggering Order
   const handlePreCheckout = (e) => {
@@ -179,8 +257,43 @@ const Checkout = () => {
       toast.error("Pincode must be exactly 6 digits.");
       return;
     }
-    if (!cleanAddress.streetAddress || !cleanAddress.city || !cleanAddress.state) {
+    if (
+      !cleanAddress.streetAddress ||
+      !cleanAddress.city ||
+      !cleanAddress.state
+    ) {
       toast.error("Please fill all address fields.");
+      return;
+    }
+
+    if (paymentMethod === "LUXERESIN_PAY") {
+      if (walletLoading || !wallet) {
+        toast.error("Loading LuxeResin Pay vault... please wait a moment.");
+        return;
+      }
+      if (wallet.isFrozen) {
+        toast.error(
+          "Your LuxeResin Pay wallet is frozen. Please use another payment method."
+        );
+        return;
+      }
+      if (!hasSufficientWalletBalance) {
+        toast.error(
+          "Insufficient LuxeResin Pay balance. Please add money first."
+        );
+        return;
+      }
+
+      pendingAddressRef.current = cleanAddress;
+
+      if (!wallet.pinSet) {
+        setPinModalMode("SETUP");
+        setPinModalOpen(true);
+        return;
+      }
+
+      setPinModalMode("PAY");
+      setPinModalOpen(true);
       return;
     }
 
@@ -192,7 +305,7 @@ const Checkout = () => {
     executeOrderPlacement(cleanAddress);
   };
 
-  // RAZORPAY INTEGRATION LOGIC (Exact existing endpoints + ondismiss fix)
+  // RAZORPAY INTEGRATION LOGIC (100% Untouched)
   const handleRazorpayPayment = async (cleanAddress) => {
     try {
       setProcessingPayment(true);
@@ -267,7 +380,6 @@ const Checkout = () => {
           }
         },
         modal: {
-          // CRITICAL FIX: User popup X se close kare toh button unlock ho
           ondismiss: function () {
             toast.error("Payment window closed.");
             setProcessingPayment(false);
@@ -298,7 +410,7 @@ const Checkout = () => {
     }
   };
 
-  // 2. Final Order Execution (COD)
+  // 2. Final Order Execution (COD — 100% Untouched)
   const executeOrderPlacement = async (cleanAddress) => {
     try {
       const orderPayload = {
@@ -496,6 +608,80 @@ const Checkout = () => {
                   </h2>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {/* LUXERESIN PAY TILE (FULL WIDTH FEATURED) */}
+                    <label
+                      className={`sm:col-span-2 relative flex items-start justify-between gap-4 p-5 rounded-xl border cursor-pointer transition-all duration-300 ${
+                        paymentMethod === "LUXERESIN_PAY"
+                          ? "bg-gradient-to-r from-[#1a1509] via-[#120f07] to-[#0a0906] border-[#D4AF37] shadow-[0_12px_35px_-10px_rgba(212,175,55,0.4),inset_0_1px_0_rgba(252,246,186,0.3)] -translate-y-0.5"
+                          : "bg-[#070707] border-[#D4AF37]/25 hover:border-[#D4AF37]/60"
+                      }`}
+                    >
+                      <div className="flex items-start gap-4">
+                        <input
+                          type="radio"
+                          name="payment"
+                          checked={paymentMethod === "LUXERESIN_PAY"}
+                          onChange={() => setPaymentMethod("LUXERESIN_PAY")}
+                          className="mt-1 w-4 h-4 accent-[#D4AF37] cursor-pointer"
+                        />
+                        <div>
+                          <div className="flex items-center flex-wrap gap-2">
+                            <span className="text-sm font-black text-[#FCF6BA] tracking-wide">
+                              ✦ LuxeResin Pay
+                            </span>
+                            <span className="text-[9px] bg-gradient-to-r from-[#BF953F] to-[#FCF6BA] text-black px-2 py-0.5 rounded-sm font-black uppercase tracking-widest">
+                              1-Tap PIN
+                            </span>
+                            {wallet?.isFrozen && (
+                              <span className="text-[9px] bg-red-500/20 text-red-400 border border-red-500/30 px-2 py-0.5 rounded-sm font-black uppercase tracking-widest">
+                                Frozen
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-xs text-gray-300 mt-1.5">
+                            Available Vault Balance:{" "}
+                            <span
+                              className={`font-black ${
+                                hasSufficientWalletBalance
+                                  ? "text-emerald-400"
+                                  : "text-amber-400"
+                              }`}
+                            >
+                              {walletLoading
+                                ? "Checking..."
+                                : `₹${walletBalance.toLocaleString("en-IN", {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 2,
+                                  })}`}
+                            </span>
+                          </p>
+
+                          <p className="text-[11px] text-gray-400 mt-1">
+                            {walletLoading
+                              ? "Syncing encrypted store credit..."
+                              : !hasSufficientWalletBalance
+                              ? `Add ₹${Math.ceil(
+                                  total - walletBalance
+                                ).toLocaleString("en-IN")} more to pay with LuxeResin Pay.`
+                              : !wallet?.pinSet
+                              ? "Quick 6-digit PIN setup will open on confirmation."
+                              : "Instant zero-fee checkout with 6-digit PIN & instant cancellation refunds."}
+                          </p>
+                        </div>
+                      </div>
+
+                      {!walletLoading && !hasSufficientWalletBalance && (
+                        <Link
+                          to="/luxeresin-pay"
+                          onClick={(e) => e.stopPropagation()}
+                          className="shrink-0 px-3 py-1.5 rounded-sm bg-[#D4AF37] text-black text-[10px] font-black uppercase tracking-widest hover:bg-[#FCF6BA] transition-colors"
+                        >
+                          + Add Money
+                        </Link>
+                      )}
+                    </label>
+
                     {/* COD TILE */}
                     <label
                       className={`relative flex items-start gap-4 p-5 rounded-xl border cursor-pointer transition-all duration-300 ${
@@ -620,7 +806,10 @@ const Checkout = () => {
                         </p>
                         {hasDiscount && (
                           <p className="text-[10px] text-gray-500 line-through">
-                            ₹{(originalUnitPrice * item.quantity).toLocaleString("en-IN")}
+                            ₹
+                            {(originalUnitPrice * item.quantity).toLocaleString(
+                              "en-IN"
+                            )}
                           </p>
                         )}
                       </div>
@@ -676,11 +865,18 @@ const Checkout = () => {
               <button
                 type="submit"
                 form="checkout-form"
-                disabled={loading || processingPayment}
+                disabled={
+                  loading ||
+                  processingPayment ||
+                  (paymentMethod === "LUXERESIN_PAY" &&
+                    (!hasSufficientWalletBalance || wallet?.isFrozen))
+                }
                 className="w-full py-4 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-xs font-black uppercase tracking-[0.2em] rounded-sm shadow-[0_12px_30px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(255,255,255,0.65)] hover:shadow-[0_18px_40px_rgba(212,175,55,0.55)] hover:-translate-y-0.5 active:translate-y-0 transform transition-all duration-300 disabled:opacity-50 disabled:hover:translate-y-0 cursor-pointer"
               >
                 {loading || processingPayment
                   ? "Processing Secure Payment..."
+                  : paymentMethod === "LUXERESIN_PAY"
+                  ? `Pay ₹${total.toLocaleString("en-IN")} via LuxeResin Pay`
                   : paymentMethod === "ONLINE"
                   ? `Pay ₹${total.toLocaleString("en-IN")} Now`
                   : `Confirm COD Order — ₹${total.toLocaleString("en-IN")}`}
@@ -695,6 +891,20 @@ const Checkout = () => {
           </div>
         </div>
       </div>
+
+      {/* LUXERESIN PAY 6-DIGIT PIN MODAL */}
+      <WalletPinModal
+        isOpen={pinModalOpen}
+        onClose={() => setPinModalOpen(false)}
+        mode={pinModalMode}
+        amountInRupees={total}
+        onConfirmPin={handleWalletCheckoutConfirm}
+        onPinUpdated={async () => {
+          await refreshWallet();
+          setPinModalMode("PAY");
+          setPinModalOpen(true);
+        }}
+      />
     </div>
   );
 };

@@ -37,6 +37,7 @@ const LuxeResinPay = ({ user = null }) => {
     const [pinModalOpen, setPinModalOpen] = useState(false);
     const [pinModalMode, setPinModalMode] = useState('SETUP');
 
+    // Manual refresh ke liye (Top-up, PIN update, aur Socket sync ke baad)
     const fetchWallet = useCallback(async () => {
         try {
             const res = await axiosInstance.get('/wallet');
@@ -65,13 +66,56 @@ const LuxeResinPay = ({ user = null }) => {
         }
     }, [filterType]);
 
+    // 1. Initial Wallet Load (ESLint safe)
     useEffect(() => {
-        fetchWallet();
-    }, [fetchWallet]);
+        let isMounted = true;
 
+        const loadWallet = async () => {
+            try {
+                const res = await axiosInstance.get('/wallet');
+                if (isMounted) setWallet(res.data?.data || null);
+            } catch (err) {
+                if (isMounted) {
+                    toast.error(err.response?.data?.message || 'Unable to load LuxeResin Pay vault.');
+                }
+            } finally {
+                if (isMounted) setLoadingWallet(false);
+            }
+        };
+
+        loadWallet();
+        return () => {
+            isMounted = false;
+        };
+    }, []);
+
+    // 2. Passbook Load on Page/Filter Change (ESLint safe + race-condition proof)
     useEffect(() => {
-        fetchPassbook(page, filterType);
-    }, [page, filterType, fetchPassbook]);
+        let isMounted = true;
+
+        const loadPassbook = async () => {
+            try {
+                const params = { page, limit: 10 };
+                if (filterType === 'CREDIT' || filterType === 'DEBIT') {
+                    params.type = filterType;
+                }
+                const res = await axiosInstance.get('/wallet/passbook', { params });
+                if (isMounted) {
+                    setTransactions(res.data?.data || []);
+                    setMeta(res.data?.meta || { total: 0, totalPages: 1, currentPage: page });
+                }
+            } catch {
+                if (isMounted) toast.error('Unable to fetch passbook history.');
+            } finally {
+                if (isMounted) setLoadingPassbook(false);
+            }
+        };
+
+        loadPassbook();
+        return () => {
+            isMounted = false;
+        };
+    }, [page, filterType]);
 
     // LIVE PRIVATE SOCKET SYNC (Server ke user_<id> room se)
     useEffect(() => {

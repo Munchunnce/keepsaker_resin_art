@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
-import axiosInstance from "../../services/axiosInstance"; // Apne exact axiosInstance path se match karein
+import axiosInstance from '../../services/axiosInstance';
 
 // Reusable 6-Box Masked Numeric Input (Apple Pay / CRED Style)
 const SixDigitBoxes = ({ value, onChange, masked = true, disabled = false, autoFocus = false }) => {
@@ -75,8 +75,7 @@ const SixDigitBoxes = ({ value, onChange, masked = true, disabled = false, autoF
  * - 'CHANGE' -> Purane PIN se naya PIN badalne ke liye
  * - 'FORGOT' -> Email OTP se PIN reset karne ke liye
  */
-const WalletPinModal = ({
-    isOpen,
+const WalletPinModalContent = ({
     onClose,
     mode = 'PAY',
     amountInRupees = null,
@@ -99,7 +98,6 @@ const WalletPinModal = ({
     const [loading, setLoading] = useState(false);
     const submitLockRef = useRef(false);
 
-    // Wipe ALL sensitive PIN/OTP values whenever modal opens, closes, or switches mode
     const wipeSensitiveState = () => {
         setCurrentPin('');
         setNewPin('');
@@ -109,16 +107,6 @@ const WalletPinModal = ({
         setOtpSent(false);
     };
 
-    useEffect(() => {
-        if (isOpen) {
-            setActiveMode(mode);
-            wipeSensitiveState();
-        } else {
-            wipeSensitiveState();
-        }
-        return () => wipeSensitiveState();
-    }, [isOpen, mode]);
-
     // 60-second resend OTP countdown
     useEffect(() => {
         if (cooldown <= 0) return undefined;
@@ -127,8 +115,6 @@ const WalletPinModal = ({
         }, 1000);
         return () => clearInterval(timer);
     }, [cooldown]);
-
-    if (!isOpen) return null;
 
     // 1. PAY AUTHORIZATION HANDLER
     const handleAuthorizePayment = async (e) => {
@@ -241,7 +227,6 @@ const WalletPinModal = ({
             wipeSensitiveState();
             if (typeof onPinUpdated === 'function') onPinUpdated();
             if (mode === 'PAY') {
-                // Reset ke baad user seedha payment PIN dal sake
                 setActiveMode('PAY');
             } else {
                 onClose();
@@ -503,6 +488,11 @@ const WalletPinModal = ({
             </div>
         </div>
     );
+};
+
+const WalletPinModal = (props) => {
+    if (!props.isOpen) return null;
+    return <WalletPinModalContent key={props.mode} {...props} />;
 };
 
 export default WalletPinModal;
