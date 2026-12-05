@@ -71,6 +71,12 @@ router.get('/product/:productId/reviews', reviewController.getProductReviews);
 // DELETE: Customer apna review ya Admin koi bhi review delete karega
 router.delete('/product/review/:reviewId', auth, reviewController.deleteReview);
 
+// PUT: Admin official reply add ya edit karega
+router.put('/product/review/:reviewId/reply', auth, admin, reviewController.replyToReview);
+
+// DELETE: Admin apna reply remove karega (customer ka review safe rahega)
+router.delete('/product/review/:reviewId/reply', auth, admin, reviewController.deleteAdminReply);
+
 // --- Coupon Routes ---
 router.post('/admin/coupon', [auth, admin], couponController.createCoupon);
 router.get('/admin/coupon', auth, admin, couponController.getAllCoupons);
