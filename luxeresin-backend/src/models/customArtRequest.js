@@ -22,7 +22,7 @@ const customArtRequestSchema = new mongoose.Schema({
             'ACCEPTED',
             'AWAITING_ADVANCE', // Legacy compatibility
             'ADVANCE_PAID',     // Legacy compatibility
-            'PAID',             // 100% Full Prepaid via Razorpay
+            'PAID',             // 100% Full Prepaid (Razorpay or LuxeResin Pay)
             'IN_MAKING',
             'SHIPPED',
             'DELIVERED',
@@ -34,7 +34,12 @@ const customArtRequestSchema = new mongoose.Schema({
     estimatedPrice: { type: Number, default: 0, min: 0 },
     adminNotes: { type: String, default: '' },
 
-    // 100% Full Prepaid Razorpay Payment Details
+    // 100% Full Prepaid Payment Details (Razorpay + LuxeResin Pay)
+    paymentMethod: {
+        type: String,
+        enum: ['RAZORPAY', 'LUXERESIN_PAY', null],
+        default: null
+    },
     paymentStatus: {
         type: String,
         enum: ['PENDING', 'COMPLETED', 'FAILED', 'REFUNDED'],
@@ -44,7 +49,22 @@ const customArtRequestSchema = new mongoose.Schema({
     advancePaid: { type: Number, default: 0, min: 0 }, // Legacy sync
     razorpayOrderId: { type: String, trim: true, default: null },
     razorpayPaymentId: { type: String, trim: true, default: null },
-    utrNumber: { type: String, trim: true, default: '' }, // Stores razorpayPaymentId for unified reference
+    walletTransactionId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'WalletTransaction',
+        default: null
+    },
+    refundTransactionId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'WalletTransaction',
+        default: null
+    },
+    refundStatus: {
+        type: String,
+        enum: ['NONE', 'REFUNDED_TO_WALLET', 'REFUNDED_TO_SOURCE'],
+        default: 'NONE'
+    },
+    utrNumber: { type: String, trim: true, default: '' }, // Stores razorpayPaymentId or LRPAY ref
     paidAt: { type: Date, default: null },
 
     shippingAddress: {
