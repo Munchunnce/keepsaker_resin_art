@@ -19,7 +19,9 @@ const store = configureStore({
         category: categoryReducer,
     },
     // PRO-SECURITY FIX: Production mein React DevTools block kar do!
-    devTools: import.meta.env.VITE_NODE_ENV !== 'production', 
+    // devTools: import.meta.env.VITE_NODE_ENV !== 'production',
+    // Vite standard flag: production build mein Redux DevTools 100% disabled
+    devTools: !import.meta.env.PROD,
 });
 
 export default store;
