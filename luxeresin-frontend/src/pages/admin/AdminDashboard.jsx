@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import axiosInstance from '../../services/axiosInstance';
 import { createAuthenticatedSocket } from '../../utils/socket';
 import {
@@ -46,33 +46,37 @@ const AdminDashboard = () => {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
 
-    const fetchDashboardStats = useCallback(async (silent = false) => {
-        if (!silent) setLoading(true);
-        try {
-            const res = await axiosInstance.get('/admin/dashboard');
-            setDashboard(res.data?.data || null);
-            setError(null);
-        } catch (err) {
-            setError(err.response?.data?.message || 'Failed to sync Command Center.');
-        } finally {
-            setLoading(false);
-        }
-    }, []);
-
+    // ESLint-safe: zero synchronous setState before await + unmount guard
     useEffect(() => {
-        fetchDashboardStats(false);
+        let isMounted = true;
+
+        const loadDashboardStats = async () => {
+            try {
+                const res = await axiosInstance.get('/admin/dashboard');
+                if (!isMounted) return;
+                setDashboard(res.data?.data || null);
+                setError(null);
+            } catch (err) {
+                if (isMounted) {
+                    setError(err.response?.data?.message || 'Failed to sync Command Center.');
+                }
+            } finally {
+                if (isMounted) setLoading(false);
+            }
+        };
+
+        loadDashboardStats();
 
         const socket = createAuthenticatedSocket();
-        const refreshSilent = () => fetchDashboardStats(true);
-
-        socket.on('new-order-placed', refreshSilent);
-        socket.on('order-status-updated', refreshSilent);
-        socket.on('order-cancelled-by-customer', refreshSilent);
+        socket.on('new-order-placed', loadDashboardStats);
+        socket.on('order-status-updated', loadDashboardStats);
+        socket.on('order-cancelled-by-customer', loadDashboardStats);
 
         return () => {
+            isMounted = false;
             socket.disconnect();
         };
-    }, [fetchDashboardStats]);
+    }, []);
 
     if (loading && !dashboard) {
         return (

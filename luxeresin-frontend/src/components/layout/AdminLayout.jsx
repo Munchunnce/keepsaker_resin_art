@@ -10,6 +10,7 @@ const AdminLayout = () => {
         { name: 'Bespoke Requests', path: '/admin/custom-requests', icon: '🎨' },
         { name: 'Coupons Forge', path: '/admin/coupons', icon: '🎟️' },
         { name: 'Vault Categories', path: '/admin/categories', icon: '🗂️' },
+        { name: 'LuxeResin Pay', path: '/admin/wallets', icon: '🪙' },
     ];
 
     return (

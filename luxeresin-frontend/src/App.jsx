@@ -32,6 +32,7 @@ import AdminCategories from './pages/admin/AdminCategories.jsx';
 import ForgotPassword from './pages/ForgotPassword.jsx';
 import ResetPassword from './pages/ResetPassword.jsx';
 import LuxeResinPay from './pages/LuxeResinPay.jsx';
+import AdminWallets from './pages/admin/AdminWallets.jsx';
 
 // Har route change par page ko automatically top par scroll karega
 const ScrollToTop = () => {
@@ -117,6 +118,7 @@ function App() {
                         <Route path="/admin/categories" element={<AdminCategories />} />
                         <Route path="/admin/coupons" element={<AdminCoupons />} />
                         <Route path="/admin/custom-requests" element={<AdminCustomRequests />} />
+                        <Route path="/admin/wallets" element={<AdminWallets />} />
                     </Route>
                 </Route>
 
