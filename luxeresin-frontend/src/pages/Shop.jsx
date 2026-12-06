@@ -35,12 +35,26 @@ const Shop = () => {
   const [activeFilters, setActiveFilters] = useState({ minPrice: "", maxPrice: "" });
   const [addingId, setAddingId] = useState(null);
 
-  const { items = [], loading, error } = useSelector((state) => state.products);
+  // Filter-bound Pagination (koi bhi filter/search badalne par automatically page 1 ho jayega)
+  const filterKey = `${searchQuery}|${categoryQuery}|${sort}|${activeFilters.minPrice}|${activeFilters.maxPrice}`;
+  const [pagination, setPagination] = useState({ key: filterKey, page: 1 });
+  const currentPage = pagination.key === filterKey ? pagination.page : 1;
+
+  const setCurrentPage = (nextPage) => {
+    setPagination({ key: filterKey, page: nextPage });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const { items = [], meta, loading, error } = useSelector((state) => state.products);
   const { isAuthenticated } = useSelector((state) => state.auth);
   const safeItems = Array.isArray(items) ? items : [];
+  const totalProducts = meta?.totalProducts ?? safeItems.length;
+  const totalPages = Math.max(1, meta?.totalPages || 1);
 
   useEffect(() => {
     const queryObj = {
+      page: currentPage,
+      limit: 12,
       ...(searchQuery && { search: searchQuery }),
       ...(categoryQuery && { category: categoryQuery }),
       ...(activeFilters.minPrice !== "" && { minPrice: activeFilters.minPrice }),
@@ -48,7 +62,7 @@ const Shop = () => {
       ...(sort && { sort }),
     };
     dispatch(fetchProducts(queryObj));
-  }, [dispatch, searchQuery, categoryQuery, activeFilters, sort]);
+  }, [dispatch, currentPage, searchQuery, categoryQuery, activeFilters, sort]);
 
   // Apply Price Filter (with Validation + Enter key support)
   const handleApplyPrice = (e) => {
@@ -76,6 +90,7 @@ const Shop = () => {
     setMinPrice("");
     setMaxPrice("");
     setActiveFilters({ minPrice: "", maxPrice: "" });
+    setPagination({ key: "", page: 1 });
   };
 
   const handleAddToCart = async (e, product) => {
@@ -135,7 +150,7 @@ const Shop = () => {
             </h1>
             {!loading && (
               <p className="text-[11px] font-bold text-gray-500 uppercase tracking-widest mt-2">
-                {safeItems.length} {safeItems.length === 1 ? "Artifact" : "Artifacts"} Available
+                {totalProducts} {totalProducts === 1 ? "Artifact" : "Artifacts"} Available
               </p>
             )}
           </div>
@@ -335,6 +350,34 @@ const Shop = () => {
                         </div>
                       );
                     })}
+              </div>
+            )}
+
+            {/* PAGINATION FOOTER */}
+            {!loading && totalPages > 1 && (
+              <div className="mt-10 pt-6 border-t border-white/10 flex items-center justify-between text-xs">
+                <span className="text-gray-400 font-bold">
+                  Page <span className="text-white">{currentPage}</span> of{" "}
+                  <span className="text-white">{totalPages}</span> ({totalProducts} artifacts)
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
+                    className="px-4 py-2 rounded-sm border border-white/15 text-gray-200 hover:border-[#D4AF37] hover:text-[#D4AF37] disabled:opacity-35 cursor-pointer font-black uppercase tracking-widest text-[10px]"
+                  >
+                    ← Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={currentPage >= totalPages}
+                    onClick={() => setCurrentPage(Math.min(totalPages, currentPage + 1))}
+                    className="px-4 py-2 rounded-sm border border-white/15 text-gray-200 hover:border-[#D4AF37] hover:text-[#D4AF37] disabled:opacity-35 cursor-pointer font-black uppercase tracking-widest text-[10px]"
+                  >
+                    Next →
+                  </button>
+                </div>
               </div>
             )}
           </div>

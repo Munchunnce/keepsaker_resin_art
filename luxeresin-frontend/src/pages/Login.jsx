@@ -1,7 +1,7 @@
 import { useForm } from 'react-hook-form';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
-import toast, { Toaster } from 'react-hot-toast';
+import toast from 'react-hot-toast';
 import axiosInstance, { setAccessToken } from '../services/axiosInstance'; 
 import { verifyAuthStatus } from '../features/auth/authSlice'; 
 
@@ -36,13 +36,6 @@ const Login = () => {
 
     return (
         <div className="min-h-screen relative flex items-center justify-center p-4 overflow-hidden group perspective-1000">
-            
-            <Toaster 
-                position="top-center" 
-                toastOptions={{ 
-                    style: { background: '#121212', color: '#D4AF37', border: '1px solid rgba(212,175,55,0.3)', fontWeight: 'bold', boxShadow: '0 10px 30px rgba(212,175,55,0.2)' } 
-                }} 
-            />
 
             {/* FULL SCREEN HD ANIMATED BACKGROUND WITH 3D HOVER */}
             <div className="absolute inset-0 z-0 overflow-hidden bg-black">

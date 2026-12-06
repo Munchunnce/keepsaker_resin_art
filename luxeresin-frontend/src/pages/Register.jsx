@@ -1,6 +1,6 @@
 import { useForm } from 'react-hook-form';
 import { useNavigate, Link } from 'react-router-dom';
-import toast, { Toaster } from 'react-hot-toast';
+import toast from 'react-hot-toast';
 import axiosInstance from '../services/axiosInstance'; 
 
 const Register = () => {
@@ -26,13 +26,6 @@ const Register = () => {
 
     return (
         <div className="min-h-screen relative flex items-center justify-center p-4 overflow-hidden group perspective-1000">
-            
-            <Toaster 
-                position="top-center" 
-                toastOptions={{ 
-                    style: { background: '#121212', color: '#D4AF37', border: '1px solid rgba(212,175,55,0.3)', fontWeight: 'bold', boxShadow: '0 10px 30px rgba(212,175,55,0.2)' } 
-                }} 
-            />
 
             {/* FULL SCREEN HD ANIMATED BACKGROUND WITH 3D HOVER */}
             <div className="absolute inset-0 z-0 overflow-hidden bg-black">
@@ -104,9 +97,13 @@ const Register = () => {
                             type="password"
                             className={`w-full px-4 py-3 bg-[#050505]/80 border ${errors.password ? 'border-red-500/80' : 'border-white/10'} rounded-sm text-white placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-[#D4AF37] focus:border-[#D4AF37] hover:border-white/30 transition-all shadow-inner text-sm font-bold`}
                             placeholder="••••••••"
-                            {...register('password', { 
-                                required: 'Password is required', 
-                                minLength: { value: 6, message: 'Minimum 6 characters required' }
+                            {...register('password', {
+                                required: 'Password is required',
+                                minLength: { value: 6, message: 'Minimum 6 characters required' },
+                                pattern: {
+                                    value: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{6,64}$/,
+                                    message: 'Must include uppercase, lowercase, number & special character'
+                                }
                             })}
                         />
                         {errors.password && <p className="text-red-400 text-[10px] mt-1.5 font-bold uppercase tracking-wide drop-shadow-md">{errors.password.message}</p>}

@@ -2,13 +2,14 @@ import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import axiosInstance from "../services/axiosInstance";
 import toast from "react-hot-toast";
-import { useDispatch } from "react-redux";
+import { useDispatch, useSelector } from "react-redux";
 import { addToCart } from "../features/cart/cartSlice";
 
 const CategoryProducts = () => {
     const { slug } = useParams();
     const navigate = useNavigate();
     const dispatch = useDispatch();
+    const { isAuthenticated } = useSelector((state) => state.auth);
 
     const [categoryData, setCategoryData] = useState(null);
     const [products, setProducts] = useState([]);
@@ -148,6 +149,10 @@ const CategoryProducts = () => {
                                                 disabled={!product.inStock}
                                                 onClick={async (e) => {
                                                     e.stopPropagation();
+                                                    if (!isAuthenticated) {
+                                                        toast.error("Please login to add artifacts to your bag.");
+                                                        return navigate("/login");
+                                                    }
                                                     try {
                                                         await dispatch(
                                                             addToCart({

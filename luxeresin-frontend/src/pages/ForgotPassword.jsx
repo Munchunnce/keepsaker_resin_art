@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Link } from 'react-router-dom';
-import toast, { Toaster } from 'react-hot-toast';
+import toast from 'react-hot-toast';
 import axiosInstance from '../services/axiosInstance';
 
 const ForgotPassword = () => {
@@ -74,18 +74,6 @@ const ForgotPassword = () => {
 
     return (
         <div className="min-h-screen relative flex items-center justify-center p-4 overflow-hidden group">
-            <Toaster
-                position="top-center"
-                toastOptions={{
-                    style: {
-                        background: '#121212',
-                        color: '#D4AF37',
-                        border: '1px solid rgba(212,175,55,0.3)',
-                        fontWeight: 'bold',
-                        boxShadow: '0 10px 30px rgba(212,175,55,0.2)',
-                    },
-                }}
-            />
 
             {/* FULL SCREEN HD ANIMATED RESIN BACKGROUND */}
             <div className="absolute inset-0 z-0 overflow-hidden bg-black">
