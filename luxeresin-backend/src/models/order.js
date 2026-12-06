@@ -18,14 +18,17 @@ const orderItemSchema = new mongoose.Schema({
 });
 
 // 2. Shipping Address Schema (Strict Format)
-const shippingSchema = new mongoose.Schema({
-    fullName: { type: String, required: true, trim: true },
-    phone: { type: String, required: true, match: /^[0-9]{10}$/ },
-    pincode: { type: String, required: true, match: /^[0-9]{6}$/ },
-    streetAddress: { type: String, required: true, trim: true },
-    city: { type: String, required: true, trim: true },
-    state: { type: String, required: true, trim: true }
-}, { _id: false });
+const shippingSchema = new mongoose.Schema(
+    {
+        fullName: { type: String, required: true, trim: true },
+        phone: { type: String, required: true, match: /^[0-9]{10}$/ },
+        pincode: { type: String, required: true, match: /^[0-9]{6}$/ },
+        streetAddress: { type: String, required: true, trim: true },
+        city: { type: String, required: true, trim: true },
+        state: { type: String, required: true, trim: true }
+    },
+    { _id: false }
+);
 
 // 3. Main Order Schema
 const orderSchema = new mongoose.Schema(
@@ -63,6 +66,7 @@ const orderSchema = new mongoose.Schema(
             enum: ['PENDING', 'COMPLETED', 'FAILED', 'REFUNDED'],
             default: 'PENDING'
         },
+        razorpayOrderId: { type: String, trim: true, default: null },
         transactionId: { type: String, trim: true, default: null },
         utrNumber: { type: String, trim: true, default: null },
 
@@ -103,10 +107,11 @@ const orderSchema = new mongoose.Schema(
     }
 );
 
-// Production Indexes (Fast MyOrders, Admin Pagination, UTR & Anti-Double-Checkout Lock)
+// Production Indexes
 orderSchema.index({ user: 1, createdAt: -1 });
 orderSchema.index({ createdAt: -1 });
 orderSchema.index({ utrNumber: 1 });
+orderSchema.index({ razorpayOrderId: 1 });
 orderSchema.index(
     { idempotencyKey: 1 },
     { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }

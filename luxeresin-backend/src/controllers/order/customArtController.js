@@ -8,36 +8,188 @@ import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 import sendEmail from '../../utils/sendEmail.js';
 import { v2 as cloudinary } from 'cloudinary';
 import fs from 'fs';
+import {
+    CLOUDINARY_CLOUD_NAME,
+    CLOUDINARY_API_KEY,
+    CLOUDINARY_API_SECRET,
+} from '../../config/index.js';
+
+cloudinary.config({
+    cloud_name: CLOUDINARY_CLOUD_NAME,
+    api_key: CLOUDINARY_API_KEY,
+    api_secret: CLOUDINARY_API_SECRET,
+});
 
 const razorpayInstance = new Razorpay({
     key_id: process.env.RAZORPAY_KEY_ID,
-    key_secret: process.env.RAZORPAY_KEY_SECRET
+    key_secret: process.env.RAZORPAY_KEY_SECRET,
 });
+
+const dispatchEmailAsync = (mailOptions, label) => {
+    sendEmail(mailOptions).catch((err) => {
+        console.error(`❌ ${label} email failed:`, err.message);
+    });
+};
+
+const emitBespokePrivateUpdate = (io, requestDoc) => {
+    if (!io || !requestDoc) return;
+    const ownerId = requestDoc.user?._id?.toString() || requestDoc.user?.toString();
+    io.to('admins_room').emit('custom-art-updated', requestDoc);
+    if (ownerId) {
+        io.to(`user_${ownerId}`).emit('custom-art-updated', requestDoc);
+    }
+};
+
+// REUSABLE ATOMIC BESPOKE FINALIZER (Frontend Verify + Razorpay Webhook dono use karenge)
+export const finalizeBespokePayment = async ({
+    customArtId = null,
+    razorpayOrderId = null,
+    razorpayPaymentId,
+    expectedAmountInPaise = null,
+    io = null,
+    source = 'FRONTEND_VERIFY',
+}) => {
+    const query = customArtId ? { _id: customArtId } : { razorpayOrderId };
+    const existing = await CustomArtRequest.findOne(query);
+
+    if (!existing) {
+        throw CustomErrorHandler.notFound('Custom art request not found!');
+    }
+
+    if (existing.paymentStatus === 'COMPLETED' && existing.status === 'PAID') {
+        const populatedExisting = await CustomArtRequest.findById(existing._id).populate(
+            'user',
+            'full_name name email'
+        );
+        return { alreadyProcessed: true, request: populatedExisting };
+    }
+
+    const fullAmount = Number(existing.estimatedPrice) || 0;
+    if (expectedAmountInPaise !== null) {
+        const expectedPaise = Math.round(fullAmount * 100);
+        if (Number(expectedAmountInPaise) !== expectedPaise) {
+            throw CustomErrorHandler.badRequest('Paid amount mismatch detected! Credit blocked.');
+        }
+    }
+
+    // Atomic Claim Lock: Concurrent verify + webhook mein sirf EK update hoga
+    const updated = await CustomArtRequest.findOneAndUpdate(
+        {
+            _id: existing._id,
+            paymentStatus: { $ne: 'COMPLETED' },
+        },
+        {
+            $set: {
+                status: 'PAID',
+                paymentMethod: 'RAZORPAY',
+                paymentStatus: 'COMPLETED',
+                amountPaid: fullAmount,
+                advancePaid: fullAmount,
+                razorpayOrderId: razorpayOrderId || existing.razorpayOrderId,
+                razorpayPaymentId,
+                utrNumber: razorpayPaymentId,
+                paidAt: new Date(),
+            },
+        },
+        { returnDocument: 'after' }
+    ).populate('user', 'full_name name email');
+
+    if (!updated) {
+        const populatedExisting = await CustomArtRequest.findById(existing._id).populate(
+            'user',
+            'full_name name email'
+        );
+        return { alreadyProcessed: true, request: populatedExisting };
+    }
+
+    // PRIVATE SOCKET ROOMS ONLY
+    emitBespokePrivateUpdate(io, updated);
+
+    // NON-BLOCKING EMAILS
+    if (updated.user?.email) {
+        const customerName = updated.user.full_name || updated.user.name || 'Valued Client';
+        dispatchEmailAsync(
+            {
+                email: updated.user.email,
+                subject: `LuxeResin Art - Bespoke Order Confirmed! (#${updated._id.toString().slice(-6).toUpperCase()})`,
+                message: `
+                    <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 20px; border: 1px solid #D4AF37; border-radius: 10px;">
+                        <h2 style="color: #D4AF37; text-align: center;">LuxeResin Art Bespoke</h2>
+                        <h3>100% Full Payment Verified ✨</h3>
+                        <p>Hi ${customerName},</p>
+                        <p>Your full payment of <strong>₹${fullAmount.toLocaleString('en-IN')}</strong> for <strong>${updated.theme} (${updated.shape})</strong> has been received.</p>
+                        <p><strong>Commission ID:</strong> ${updated._id}</p>
+                        <p><strong>Razorpay Payment ID:</strong> ${razorpayPaymentId}</p>
+                        <p style="font-size: 12px; color: #666; margin-top: 16px;">Our artisans will begin crafting your custom piece shortly. Track live progress in Your Vault.</p>
+                    </div>
+                `,
+            },
+            `Bespoke customer (${source})`
+        );
+    }
+
+    const adminEmail = process.env.ADMIN_EMAIL || process.env.SMTP_MAIL;
+    if (adminEmail) {
+        dispatchEmailAsync(
+            {
+                email: adminEmail,
+                subject: `NEW PAID BESPOKE ORDER - ₹${fullAmount} (${updated.theme})`,
+                message: `
+                    <div style="font-family: Arial, sans-serif; padding: 20px; border: 2px dashed #D4AF37;">
+                        <h2 style="color: #333;">Bespoke Full Payment Received! 💎</h2>
+                        <p><strong>Verified Via:</strong> ${source}</p>
+                        <p><strong>Commission ID:</strong> ${updated._id}</p>
+                        <p><strong>Full Amount Paid:</strong> ₹${fullAmount.toLocaleString('en-IN')}</p>
+                        <p><strong>Razorpay Payment ID:</strong> ${razorpayPaymentId}</p>
+                        <p><strong>Theme / Shape:</strong> ${updated.theme} (${updated.shape} - ${updated.dimensions})</p>
+                        <p><strong>Customer:</strong> ${updated.shippingAddress?.fullName} (${updated.shippingAddress?.phone})</p>
+                        <p><strong>City:</strong> ${updated.shippingAddress?.city} - ${updated.shippingAddress?.pincode}</p>
+                    </div>
+                `,
+            },
+            `Bespoke admin (${source})`
+        );
+    }
+
+    return { alreadyProcessed: false, request: updated };
+};
 
 const customArtController = {
     // 1. CUSTOMER REQUEST BHEJEGA (Uploads Photo)
     async submitRequest(req, res, next) {
         try {
             if (!req.file) {
-                return res.status(400).json({ success: false, message: 'Please upload a reference image!' });
+                return next(CustomErrorHandler.badRequest('Please upload a reference image!'));
+            }
+
+            const submitSchema = Joi.object({
+                theme: Joi.string().trim().min(2).max(120).required(),
+                shape: Joi.string().trim().min(2).max(60).required(),
+                dimensions: Joi.string().trim().min(2).max(100).required(),
+                description: Joi.string().trim().min(10).max(1000).required(),
+                customText: Joi.string().trim().max(40).allow('').optional(),
+            });
+
+            const { error, value } = submitSchema.validate(req.body);
+            if (error) {
+                if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+                return next(error);
             }
 
             const cloudResult = await cloudinary.uploader.upload(req.file.path, {
-                folder: 'luxeresin_custom_requests'
+                folder: 'luxeresin_custom_requests',
             });
 
-            fs.unlinkSync(req.file.path);
-
-            const { theme, shape, customText, dimensions, description } = req.body;
+            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
 
             const newRequest = new CustomArtRequest({
                 user: req.user._id,
-                theme,
-                shape,
-                customText,
-                dimensions,
-                description,
-                referenceImage: cloudResult.secure_url
+                theme: value.theme,
+                shape: value.shape,
+                customText: value.customText || '',
+                dimensions: value.dimensions,
+                description: value.description,
+                referenceImage: cloudResult.secure_url,
             });
 
             await newRequest.save();
@@ -45,7 +197,7 @@ const customArtController = {
             return res.status(201).json({
                 success: true,
                 message: 'Your custom masterpiece request has been submitted! Our team will review it.',
-                data: newRequest
+                data: newRequest,
             });
         } catch (error) {
             if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
@@ -57,7 +209,7 @@ const customArtController = {
     async getMyRequests(req, res, next) {
         try {
             const requests = await CustomArtRequest.find({ user: req.user._id }).sort({
-                createdAt: -1
+                createdAt: -1,
             });
 
             return res.status(200).json({ success: true, data: requests });
@@ -88,7 +240,7 @@ const customArtController = {
 
             const request = await CustomArtRequest.findOne({
                 _id: req.params.id,
-                user: req.user._id
+                user: req.user._id,
             });
 
             if (!request) {
@@ -114,7 +266,12 @@ const customArtController = {
             const razorpayOrder = await razorpayInstance.orders.create({
                 amount: amountInPaise,
                 currency: 'INR',
-                receipt: `bespoke_${request._id.toString().slice(-12)}`
+                receipt: `bespoke_${request._id.toString().slice(-12)}`,
+                notes: {
+                    type: 'BESPOKE_COMMISSION',
+                    customArtId: request._id.toString(),
+                    userId: request.user.toString(),
+                },
             });
 
             request.shippingAddress = {
@@ -122,7 +279,7 @@ const customArtController = {
                 phone: String(shippingAddress.phone).trim(),
                 address: shippingAddress.address.trim(),
                 city: shippingAddress.city.trim(),
-                pincode: String(shippingAddress.pincode).trim()
+                pincode: String(shippingAddress.pincode).trim(),
             };
             request.razorpayOrderId = razorpayOrder.id;
             await request.save();
@@ -131,8 +288,8 @@ const customArtController = {
                 success: true,
                 data: {
                     razorpayOrder,
-                    keyId: process.env.RAZORPAY_KEY_ID
-                }
+                    keyId: process.env.RAZORPAY_KEY_ID,
+                },
             });
         } catch (error) {
             return next(error);
@@ -150,8 +307,8 @@ const customArtController = {
 
             const request = await CustomArtRequest.findOne({
                 _id: req.params.id,
-                user: req.user._id
-            }).populate('user', 'full_name name email');
+                user: req.user._id,
+            });
 
             if (!request) {
                 return next(CustomErrorHandler.notFound('Custom art request not found!'));
@@ -161,7 +318,7 @@ const customArtController = {
                 return res.status(200).json({
                     success: true,
                     message: 'Payment already verified.',
-                    data: request
+                    data: request,
                 });
             }
 
@@ -187,72 +344,20 @@ const customArtController = {
                 return next(CustomErrorHandler.badRequest('Invalid Payment Signature! Verification failed.'));
             }
 
-            const fullAmount = Number(request.estimatedPrice) || 0;
-            request.status = 'PAID';
-            request.paymentMethod = 'RAZORPAY';
-            request.paymentStatus = 'COMPLETED';
-            request.amountPaid = fullAmount;
-            request.advancePaid = fullAmount;
-            request.razorpayPaymentId = razorpay_payment_id;
-            request.utrNumber = razorpay_payment_id;
-            request.paidAt = new Date();
-            await request.save();
-
-            const io = req.app.get('io');
-            if (io) {
-                io.emit('custom-art-updated', request);
-            }
-
-            if (request.user?.email) {
-                try {
-                    const customerName = request.user.full_name || request.user.name || 'Valued Client';
-                    await sendEmail({
-                        email: request.user.email,
-                        subject: `LuxeResin Art - Bespoke Order Confirmed! (#${request._id.toString().slice(-6).toUpperCase()})`,
-                        message: `
-                            <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 20px; border: 1px solid #D4AF37; border-radius: 10px;">
-                                <h2 style="color: #D4AF37; text-align: center;">LuxeResin Art Bespoke</h2>
-                                <h3>100% Full Payment Verified ✨</h3>
-                                <p>Hi ${customerName},</p>
-                                <p>Your full payment of <strong>₹${fullAmount.toLocaleString('en-IN')}</strong> for <strong>${request.theme} (${request.shape})</strong> has been received.</p>
-                                <p><strong>Commission ID:</strong> ${request._id}</p>
-                                <p><strong>Razorpay Payment ID:</strong> ${razorpay_payment_id}</p>
-                                <p style="font-size: 12px; color: #666; margin-top: 16px;">Our artisans will begin crafting your custom piece shortly. Track live progress in Your Vault.</p>
-                            </div>
-                        `
-                    });
-                } catch (emailErr) {
-                    console.error('Bespoke customer email failed:', emailErr);
-                }
-            }
-
-            const adminEmail = process.env.ADMIN_EMAIL || process.env.SMTP_MAIL;
-            if (adminEmail) {
-                try {
-                    await sendEmail({
-                        email: adminEmail,
-                        subject: `NEW PAID BESPOKE ORDER - ₹${fullAmount} (${request.theme})`,
-                        message: `
-                            <div style="font-family: Arial, sans-serif; padding: 20px; border: 2px dashed #D4AF37;">
-                                <h2 style="color: #333;">Bespoke Full Payment Received! 💎</h2>
-                                <p><strong>Commission ID:</strong> ${request._id}</p>
-                                <p><strong>Full Amount Paid:</strong> ₹${fullAmount.toLocaleString('en-IN')}</p>
-                                <p><strong>Razorpay Payment ID:</strong> ${razorpay_payment_id}</p>
-                                <p><strong>Theme / Shape:</strong> ${request.theme} (${request.shape} - ${request.dimensions})</p>
-                                <p><strong>Customer:</strong> ${request.shippingAddress?.fullName} (${request.shippingAddress?.phone})</p>
-                                <p><strong>City:</strong> ${request.shippingAddress?.city} - ${request.shippingAddress?.pincode}</p>
-                            </div>
-                        `
-                    });
-                } catch (adminErr) {
-                    console.error('Bespoke admin email failed:', adminErr);
-                }
-            }
+            const result = await finalizeBespokePayment({
+                customArtId: request._id,
+                razorpayOrderId: razorpay_order_id,
+                razorpayPaymentId: razorpay_payment_id,
+                io: req.app.get('io'),
+                source: 'FRONTEND_VERIFY',
+            });
 
             return res.status(200).json({
                 success: true,
-                message: 'Full Payment Verified! 🎉 Your bespoke masterpiece is now confirmed.',
-                data: request
+                message: result.alreadyProcessed
+                    ? 'Payment already verified.'
+                    : 'Full Payment Verified! 🎉 Your bespoke masterpiece is now confirmed.',
+                data: result.request,
             });
         } catch (error) {
             return next(error);
@@ -267,7 +372,7 @@ const customArtController = {
                 .required()
                 .messages({
                     'any.required': '6-digit LuxeResin Pay PIN is required.',
-                    'string.pattern.base': 'LuxeResin Pay PIN must be exactly 6 numeric digits.'
+                    'string.pattern.base': 'LuxeResin Pay PIN must be exactly 6 numeric digits.',
                 }),
             shippingAddress: Joi.object({
                 fullName: Joi.string().trim().required(),
@@ -280,8 +385,8 @@ const customArtController = {
                 pincode: Joi.string()
                     .pattern(/^[0-9]{6}$/)
                     .required()
-                    .messages({ 'string.pattern.base': 'Pincode must be exactly 6 digits.' })
-            }).required()
+                    .messages({ 'string.pattern.base': 'Pincode must be exactly 6 digits.' }),
+            }).required(),
         });
 
         const { error, value } = schema.validate(req.body);
@@ -290,7 +395,7 @@ const customArtController = {
         try {
             const preCheck = await CustomArtRequest.findOne({
                 _id: req.params.id,
-                user: req.user._id
+                user: req.user._id,
             }).select('status paymentStatus estimatedPrice');
 
             if (!preCheck) {
@@ -317,12 +422,11 @@ const customArtController = {
 
             try {
                 await session.withTransaction(async () => {
-                    // Atomic status lock inside ACID session
                     const request = await CustomArtRequest.findOne({
                         _id: req.params.id,
                         user: req.user._id,
                         paymentStatus: { $ne: 'COMPLETED' },
-                        status: { $in: ['ACCEPTED', 'AWAITING_ADVANCE'] }
+                        status: { $in: ['ACCEPTED', 'AWAITING_ADVANCE'] },
                     }).session(session);
 
                     if (!request) {
@@ -331,7 +435,6 @@ const customArtController = {
                         );
                     }
 
-                    // ZERO-TRUST: Price hamesha DB ke estimatedPrice se
                     fullAmount = Number(request.estimatedPrice) || 0;
                     const amountInPaise = Math.round(fullAmount * 100);
                     if (!amountInPaise || amountInPaise < 100) {
@@ -348,7 +451,7 @@ const customArtController = {
                         referenceModel: 'CustomArtRequest',
                         description: `Bespoke Art #${request._id.toString().slice(-6).toUpperCase()} (${request.theme})`,
                         externalSession: session,
-                        skipPinVerification: true
+                        skipPinVerification: true,
                     });
 
                     updatedWallet = debitResult.wallet;
@@ -359,7 +462,7 @@ const customArtController = {
                         phone: value.shippingAddress.phone.trim(),
                         address: value.shippingAddress.address.trim(),
                         city: value.shippingAddress.city.trim(),
-                        pincode: value.shippingAddress.pincode.trim()
+                        pincode: value.shippingAddress.pincode.trim(),
                     };
                     request.status = 'PAID';
                     request.paymentMethod = 'LUXERESIN_PAY';
@@ -381,26 +484,24 @@ const customArtController = {
                 'full_name name email'
             );
 
-            // LIVE SOCKET UPDATES
+            // PRIVATE SOCKET ROOMS ONLY
             const io = req.app.get('io');
-            if (io) {
-                io.emit('custom-art-updated', populatedRequest);
-                if (updatedWallet) {
-                    io.to(`user_${req.user._id.toString()}`).emit('wallet-balance-updated', {
-                        wallet: {
-                            balanceInPaise: updatedWallet.balanceInPaise,
-                            balanceInRupees: Number((updatedWallet.balanceInPaise / 100).toFixed(2))
-                        }
-                    });
-                }
+            emitBespokePrivateUpdate(io, populatedRequest);
+            if (io && updatedWallet) {
+                io.to(`user_${req.user._id.toString()}`).emit('wallet-balance-updated', {
+                    wallet: {
+                        balanceInPaise: updatedWallet.balanceInPaise,
+                        balanceInRupees: Number((updatedWallet.balanceInPaise / 100).toFixed(2)),
+                    },
+                });
             }
 
-            // EMAIL 1: Customer Confirmation
+            // NON-BLOCKING EMAILS
             if (populatedRequest?.user?.email) {
-                try {
-                    const customerName =
-                        populatedRequest.user.full_name || populatedRequest.user.name || 'Valued Client';
-                    await sendEmail({
+                const customerName =
+                    populatedRequest.user.full_name || populatedRequest.user.name || 'Valued Client';
+                dispatchEmailAsync(
+                    {
                         email: populatedRequest.user.email,
                         subject: `LuxeResin Art - Bespoke Order Confirmed via LuxeResin Pay! (#${populatedRequest._id.toString().slice(-6).toUpperCase()})`,
                         message: `
@@ -412,18 +513,16 @@ const customArtController = {
                                 <p><strong>Commission ID:</strong> ${populatedRequest._id}</p>
                                 <p><strong>Wallet Ref:</strong> ${populatedRequest.utrNumber}</p>
                             </div>
-                        `
-                    });
-                } catch (emailErr) {
-                    console.error('Bespoke wallet customer email failed:', emailErr);
-                }
+                        `,
+                    },
+                    'Bespoke wallet customer'
+                );
             }
 
-            // EMAIL 2: Admin Alert
             const adminEmail = process.env.ADMIN_EMAIL || process.env.SMTP_MAIL;
             if (adminEmail) {
-                try {
-                    await sendEmail({
+                dispatchEmailAsync(
+                    {
                         email: adminEmail,
                         subject: `NEW PAID BESPOKE ORDER (LUXERESIN PAY) - ₹${fullAmount} (${populatedRequest.theme})`,
                         message: `
@@ -436,18 +535,17 @@ const customArtController = {
                                 <p><strong>Customer:</strong> ${populatedRequest.shippingAddress?.fullName} (${populatedRequest.shippingAddress?.phone})</p>
                                 <p><strong>City:</strong> ${populatedRequest.shippingAddress?.city} - ${populatedRequest.shippingAddress?.pincode}</p>
                             </div>
-                        `
-                    });
-                } catch (adminErr) {
-                    console.error('Bespoke wallet admin email failed:', adminErr);
-                }
+                        `,
+                    },
+                    'Bespoke wallet admin'
+                );
             }
 
             return res.status(200).json({
                 success: true,
                 message: 'Full Payment Verified via LuxeResin Pay! 🎉 Your bespoke masterpiece is confirmed.',
                 data: populatedRequest,
-                walletBalanceInRupees: Number((updatedWallet.balanceInPaise / 100).toFixed(2))
+                walletBalanceInRupees: Number((updatedWallet.balanceInPaise / 100).toFixed(2)),
             });
         } catch (error) {
             return next(error);
@@ -469,42 +567,62 @@ const customArtController = {
 
     // 6. ADMIN STATUS AUR PRICE UPDATE KAREGA
     async updateRequest(req, res, next) {
-        try {
-            const { status, estimatedPrice, adminNotes } = req.body;
+        const updateSchema = Joi.object({
+            status: Joi.string()
+                .valid(
+                    'PENDING',
+                    'REVIEWING',
+                    'ACCEPTED',
+                    'AWAITING_ADVANCE',
+                    'ADVANCE_PAID',
+                    'PAID',
+                    'IN_MAKING',
+                    'SHIPPED',
+                    'DELIVERED',
+                    'REJECTED',
+                    'CANCELLED'
+                )
+                .required(),
+            estimatedPrice: Joi.number().min(0).optional(),
+            adminNotes: Joi.string().trim().max(1000).allow('').optional(),
+        });
 
+        const { error, value } = updateSchema.validate(req.body);
+        if (error) return next(error);
+
+        try {
             const existing = await CustomArtRequest.findById(req.params.id);
             if (!existing) {
                 return next(CustomErrorHandler.notFound('Custom art request not found!'));
             }
 
             const updatePayload = {
-                status,
-                adminNotes
+                status: value.status,
+                adminNotes: value.adminNotes ?? existing.adminNotes,
             };
-            if (existing.paymentStatus !== 'COMPLETED') {
-                updatePayload.estimatedPrice = Number(estimatedPrice) || 0;
+
+            if (existing.paymentStatus !== 'COMPLETED' && value.estimatedPrice !== undefined) {
+                updatePayload.estimatedPrice = Number(value.estimatedPrice) || 0;
             }
 
             const request = await CustomArtRequest.findByIdAndUpdate(
                 req.params.id,
                 updatePayload,
-                { new: true }
+                { returnDocument: 'after' }
             ).populate('user', 'full_name email');
 
-            const io = req.app.get('io');
-            if (io) {
-                io.emit('custom-art-updated', request);
-            }
+            // PRIVATE SOCKET ROOMS ONLY
+            emitBespokePrivateUpdate(req.app.get('io'), request);
 
             return res.status(200).json({
                 success: true,
                 message: 'Request updated successfully!',
-                data: request
+                data: request,
             });
         } catch (error) {
             return next(error);
         }
-    }
+    },
 };
 
 export default customArtController;

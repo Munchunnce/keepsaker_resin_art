@@ -2,18 +2,11 @@ import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import Joi from 'joi';
 import { User, RefreshToken } from '../../models/index.js';
-import { CLIENT_URL, NODE_ENV } from '../../config/index.js';
+import { CLIENT_URL } from '../../config/index.js';
 import { sendPasswordResetEmail } from '../../services/passwordEmailService.js';
+import { getClearRefreshCookieOptions } from '../../utils/cookieOptions.js';
 
-const isProduction = NODE_ENV === 'production';
 const RESET_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes
-
-const getRefreshCookieOptions = () => ({
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'none' : 'lax',
-    path: '/',
-});
 
 const passwordController = {
     // 1. POST /api/v1/auth/forgot-password
@@ -37,7 +30,6 @@ const passwordController = {
             const email = value.email.toLowerCase();
             const user = await User.findOne({ email }).select('_id full_name email');
 
-            // Security: Email enumeration rokne ke liye non-existent email par bhi same 200 response
             if (!user) {
                 return res.status(200).json({
                     success: true,
@@ -45,12 +37,10 @@ const passwordController = {
                 });
             }
 
-            // Raw token email mein jayega, DB mein sirf SHA-256 hash save hoga
             const rawToken = crypto.randomBytes(32).toString('hex');
             const hashedToken = crypto.createHash('sha256').update(rawToken).digest('hex');
             const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
 
-            // updateOne use kiya taaki purane documents par unrelated schema validation crash na kare
             await User.updateOne(
                 { _id: user._id },
                 {
@@ -71,7 +61,6 @@ const passwordController = {
                     resetUrl,
                 });
             } catch (mailError) {
-                // Rollback: Email fail hone par DB se token aur expiry wapas hatao
                 await User.updateOne(
                     { _id: user._id },
                     {
@@ -101,7 +90,6 @@ const passwordController = {
     async resetPassword(req, res, next) {
         const rawToken = String(req.params?.token || '').trim();
 
-        // Garbage ya tampered token par DB hit karne se pehle hi reject karo
         if (!/^[a-f0-9]{64}$/i.test(rawToken)) {
             return res.status(400).json({
                 success: false,
@@ -133,7 +121,6 @@ const passwordController = {
             const hashedToken = crypto.createHash('sha256').update(rawToken).digest('hex');
             const newPasswordHash = await bcrypt.hash(value.password, 12);
 
-            // Atomic find + update: Double-click ya race condition mein ek hi baar reset hoga
             const updatedUser = await User.findOneAndUpdate(
                 {
                     resetPasswordToken: hashedToken,
@@ -146,21 +133,19 @@ const passwordController = {
                         resetPasswordExpires: 1,
                     },
                 },
-                { new: true }
+                { returnDocument: 'after' }
             ).select('_id');
 
             if (!updatedUser) {
                 return res.status(400).json({
                     success: false,
-                    message: 'Password reset link is invalid or has expired. Please request a new one.',
+                    message:
+                        'Password reset link is invalid or has expired. Please request a new one.',
                 });
             }
 
-            // Security: User ke sabhi devices ke purane refresh tokens turant revoke karo
             await RefreshToken.deleteMany({ userId: updatedUser._id });
-
-            // Current browser mein koi purani refresh cookie ho toh use bhi clear karo
-            res.clearCookie('refreshToken', getRefreshCookieOptions());
+            res.clearCookie('refreshToken', getClearRefreshCookieOptions());
 
             return res.status(200).json({
                 success: true,

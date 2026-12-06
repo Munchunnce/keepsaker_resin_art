@@ -4,26 +4,29 @@ class CustomErrorHandler extends Error {
         this.status = status;
         this.message = message;
     }
-    // register a static method to create a new instance of CustomErrorHandler with a specific status and message
+
     static alreadyExists(message) {
         return new CustomErrorHandler(409, message);
     }
-    // login CustomErrorHandler
+
     static wrongCredentials(message = 'Username or password is wrong') {
         return new CustomErrorHandler(401, message);
     }
 
-    // unauthorized CustomErrorHandler
+    // Sirf JWT / session auth failure ke liye (axios refresh trigger karta hai)
     static unAuthorized(message = 'Unauthorized') {
         return new CustomErrorHandler(401, message);
     }
 
-    // not found CustomErrorHandler
+    // Business-level blocks (Wrong PIN, Frozen Wallet, Ownership, Role) — axios retry nahi karega
+    static forbidden(message = 'Forbidden') {
+        return new CustomErrorHandler(403, message);
+    }
+
     static notFound(message = 'Not Found') {
         return new CustomErrorHandler(404, message);
     }
 
-    // internal server error CustomErrorHandler
     static internal(message = 'Internal Server Error') {
         return new CustomErrorHandler(500, message);
     }

@@ -1,16 +1,22 @@
 import mongoose from 'mongoose';
 
-// 1. Chhota Schema: Size aur uske hisaab se price badhana
-const sizeSchema = new mongoose.Schema({
-    sizeLabel: { type: String, required: true }, 
-    priceModifier: { type: Number, required: true, default: 0 } 
-}, { _id: false });
+// 1. Size aur uske hisaab se price modifier
+const sizeSchema = new mongoose.Schema(
+    {
+        sizeLabel: { type: String, required: true },
+        priceModifier: { type: Number, required: true, default: 0 },
+    },
+    { _id: false }
+);
 
-// 2. Chhota Schema: Add-ons aur unka extra charge
-const addonSchema = new mongoose.Schema({
-    addonName: { type: String, required: true }, 
-    extraPrice: { type: Number, required: true, default: 0 } 
-}, { _id: false });
+// 2. Add-ons aur unka extra charge
+const addonSchema = new mongoose.Schema(
+    {
+        addonName: { type: String, required: true },
+        extraPrice: { type: Number, required: true, default: 0 },
+    },
+    { _id: false }
+);
 
 // 3. Main Product Schema
 const productSchema = new mongoose.Schema(
@@ -32,38 +38,48 @@ const productSchema = new mongoose.Schema(
         },
         category: {
             type: mongoose.Schema.Types.ObjectId,
-            ref: 'Category', 
+            ref: 'Category',
             required: true,
         },
-        
+
         // --- PRICING & OFFERS ---
         basePrice: {
             type: Number,
             required: [true, 'Base price is required'],
+            min: 1,
         },
         discountPrice: {
             type: Number,
-            default: 0, // Agar 0 hai, matlab koi offer nahi hai
+            default: 0,
+            min: 0,
         },
         discountPercentage: {
             type: Number,
-            default: 0, // e.g., 20 means 20% off
+            default: 0,
+            min: 0,
+            max: 100,
         },
 
         images: {
             type: [String],
             required: true,
         },
-        
+
         // --- CUSTOMIZATION MATRIX ---
         colors: { type: [String], default: [] },
-        sizes: [sizeSchema], 
-        addons: [addonSchema], 
+        sizes: [sizeSchema],
+        addons: [addonSchema],
 
         // --- INVENTORY & TIMING ---
-        leadTimeDays: { 
-            type: Number, 
-            default: 5, 
+        leadTimeDays: {
+            type: Number,
+            default: 5,
+            min: 1,
+        },
+        stock: {
+            type: Number,
+            default: 1,
+            min: 0,
         },
         inStock: {
             type: Boolean,
@@ -73,24 +89,27 @@ const productSchema = new mongoose.Schema(
         // --- RATINGS & REVIEWS SUMMARY ---
         averageRating: {
             type: Number,
-            default: 0, // Shuru mein rating 0 hogi
+            default: 0,
             min: 0,
-            max: 5
+            max: 5,
         },
         totalReviews: {
             type: Number,
-            default: 0, // Shuru mein 0 reviews honge
+            default: 0,
         },
 
         isActive: {
             type: Boolean,
             default: true,
-        }
+        },
     },
     {
         timestamps: true,
     }
 );
+
+productSchema.index({ isActive: 1, createdAt: -1 });
+productSchema.index({ category: 1, isActive: 1 });
 
 const Product = mongoose.model('Product', productSchema, 'products');
 

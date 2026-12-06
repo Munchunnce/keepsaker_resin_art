@@ -3,26 +3,37 @@ import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 import { v2 as cloudinary } from 'cloudinary';
 import fs from 'fs';
 import Joi from 'joi';
+import {
+    CLOUDINARY_CLOUD_NAME,
+    CLOUDINARY_API_KEY,
+    CLOUDINARY_API_SECRET,
+} from '../../config/index.js';
+
+cloudinary.config({
+    cloud_name: CLOUDINARY_CLOUD_NAME,
+    api_key: CLOUDINARY_API_KEY,
+    api_secret: CLOUDINARY_API_SECRET,
+});
 
 const MAX_IMAGES = 3;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
-const MAX_VIDEO_SECONDS = 15.5; // 15 sec + 0.5s encoding buffer
+const MAX_VIDEO_SECONDS = 15.5;
 
-// Helper 1: Multer ki temporary local files delete karo
 const cleanupLocalFiles = (filesObj) => {
     if (!filesObj) return;
-    Object.values(filesObj).flat().forEach((file) => {
-        if (file?.path && fs.existsSync(file.path)) {
-            try {
-                fs.unlinkSync(file.path);
-            } catch (e) {
-                console.error('Temp file cleanup failed:', e);
+    Object.values(filesObj)
+        .flat()
+        .forEach((file) => {
+            if (file?.path && fs.existsSync(file.path)) {
+                try {
+                    fs.unlinkSync(file.path);
+                } catch (e) {
+                    console.error('Temp file cleanup failed:', e);
+                }
             }
-        }
-    });
+        });
 };
 
-// Helper 2: Cloudinary se media delete karo
 const destroyFromCloudinary = async (publicId, resourceType = 'image') => {
     if (!publicId) return;
     try {
@@ -32,7 +43,6 @@ const destroyFromCloudinary = async (publicId, resourceType = 'image') => {
     }
 };
 
-// Helper 3: Product ki Average Rating aur Total Reviews safely recalculate karo (No NaN)
 const recalculateProductRating = async (productId) => {
     const allReviews = await Review.find({ product: productId }).select('rating');
     const totalReviews = allReviews.length;
@@ -45,38 +55,41 @@ const recalculateProductRating = async (productId) => {
 
     await Product.findByIdAndUpdate(productId, {
         averageRating,
-        totalReviews
+        totalReviews,
     });
 };
 
 const reviewController = {
     // 1. ADD / EDIT REVIEW (Images + Strict 15s Video)
     async addReview(req, res, next) {
-        if (String(req.user.role || '').toLowerCase() === 'admin') {
-            return next(
-                CustomErrorHandler.unAuthorized('Admin accounts cannot submit customer reviews.')
-            );
-        }
         const uploadedImages = [];
         let uploadedVideo = null;
 
         try {
+            // 403 Forbidden (axios retry loop nahi chalega, aur finally temp files clean karega)
+            if (String(req.user.role || '').toLowerCase() === 'admin') {
+                return next(
+                    CustomErrorHandler.forbidden('Admin accounts cannot submit customer reviews.')
+                );
+            }
+
             const reviewSchema = Joi.object({
                 rating: Joi.number().min(1).max(5).required(),
                 comment: Joi.string().trim().min(3).max(500).required(),
-                productId: Joi.string().required(),
+                productId: Joi.string()
+                    .regex(/^[0-9a-fA-F]{24}$/)
+                    .required(),
                 keepImagePublicIds: Joi.string().optional().allow(''),
-                removeVideo: Joi.string().valid('true', 'false').optional()
+                removeVideo: Joi.string().valid('true', 'false').optional(),
             });
 
             const { error, value } = reviewSchema.validate(req.body);
             if (error) return next(error);
 
-            // Verified Buyer Guard: Sirf DELIVERED order wale hi review kar sakte hain
             const hasPurchased = await Order.findOne({
                 user: req.user._id,
                 orderStatus: 'DELIVERED',
-                'orderItems.productId': value.productId
+                'orderItems.productId': value.productId,
             });
 
             if (!hasPurchased) {
@@ -90,7 +103,6 @@ const reviewController = {
             const newImageFiles = req.files?.images || [];
             const newVideoFile = req.files?.video?.[0] || null;
 
-            // Har image ka 5 MB size check
             for (const imgFile of newImageFiles) {
                 if (imgFile.size > MAX_IMAGE_BYTES) {
                     return next(
@@ -99,12 +111,11 @@ const reviewController = {
                 }
             }
 
-            let existingReview = await Review.findOne({
+            const existingReview = await Review.findOne({
                 user: req.user._id,
-                product: value.productId
+                product: value.productId,
             });
 
-            // Edit mode mein kaun si purani images rakhni hain
             let keptImages = [];
             let removedOldImages = [];
             if (existingReview) {
@@ -117,7 +128,6 @@ const reviewController = {
                         keepIds = [];
                     }
                 } else if (newImageFiles.length === 0) {
-                    // Agar frontend ne list nahi bheji toh existing images preserve rakho
                     keepIds = (existingReview.images || []).map((img) => img.publicId);
                 }
 
@@ -131,35 +141,34 @@ const reviewController = {
 
             if (keptImages.length + newImageFiles.length > MAX_IMAGES) {
                 return next(
-                    CustomErrorHandler.badRequest(`You can upload a maximum of ${MAX_IMAGES} images per review.`)
+                    CustomErrorHandler.badRequest(
+                        `You can upload a maximum of ${MAX_IMAGES} images per review.`
+                    )
                 );
             }
 
-            // 1A. Upload New Images to Cloudinary
             for (const imgFile of newImageFiles) {
                 const cloudImg = await cloudinary.uploader.upload(imgFile.path, {
                     folder: 'luxeresin_reviews/images',
                     quality: 'auto',
-                    fetch_format: 'auto'
+                    fetch_format: 'auto',
                 });
                 uploadedImages.push({
                     url: cloudImg.secure_url,
-                    publicId: cloudImg.public_id
+                    publicId: cloudImg.public_id,
                 });
             }
 
-            // 1B. Upload New Video & Enforce Strict 15-Second Limit
             if (newVideoFile) {
                 const cloudVid = await cloudinary.uploader.upload(newVideoFile.path, {
                     folder: 'luxeresin_reviews/videos',
                     resource_type: 'video',
                     quality: 'auto',
-                    timeout: 120000
+                    timeout: 120000,
                 });
 
                 const duration = Number(cloudVid.duration || 0);
                 if (duration > MAX_VIDEO_SECONDS) {
-                    // Immediate rollback: video + is request ki nayi images Cloudinary se delete karo
                     await destroyFromCloudinary(cloudVid.public_id, 'video');
                     for (const img of uploadedImages) {
                         await destroyFromCloudinary(img.publicId, 'image');
@@ -174,7 +183,7 @@ const reviewController = {
                 uploadedVideo = {
                     url: cloudVid.secure_url,
                     publicId: cloudVid.public_id,
-                    duration: Number(duration.toFixed(1))
+                    duration: Number(duration.toFixed(1)),
                 };
             }
 
@@ -197,7 +206,6 @@ const reviewController = {
 
                 savedReview = await existingReview.save();
 
-                // DB save success hone ke baad purani hatayi gayi media Cloudinary se clean karo
                 for (const oldImg of removedOldImages) {
                     await destroyFromCloudinary(oldImg.publicId, 'image');
                 }
@@ -211,14 +219,13 @@ const reviewController = {
                     rating: value.rating,
                     comment: value.comment,
                     images: finalImages,
-                    video: uploadedVideo || { url: null, publicId: null, duration: 0 }
+                    video: uploadedVideo || { url: null, publicId: null, duration: 0 },
                 });
                 savedReview = await newReview.save();
             }
 
             await recalculateProductRating(value.productId);
 
-            // Populate user taaki frontend par naam turant dikhe (Anonymous bug fix)
             const populatedReview = await Review.findById(savedReview._id).populate(
                 'user',
                 'name fullName full_name'
@@ -229,10 +236,9 @@ const reviewController = {
                 message: existingReview
                     ? 'Review updated successfully! ✨'
                     : 'Review posted successfully! 💎',
-                data: populatedReview
+                data: populatedReview,
             });
         } catch (err) {
-            // DB error aaye toh is request mein upload hui nayi Cloudinary files rollback karo
             for (const img of uploadedImages) {
                 await destroyFromCloudinary(img.publicId, 'image');
             }
@@ -254,7 +260,7 @@ const reviewController = {
 
             return res.status(200).json({
                 success: true,
-                data: reviews
+                data: reviews,
             });
         } catch (err) {
             return next(err);
@@ -271,17 +277,15 @@ const reviewController = {
                 return next(CustomErrorHandler.notFound('Review not found!'));
             }
 
-            // SECURITY: Strict Ownership / Admin Check (IDOR Protection)
             const isOwner = review.user.toString() === req.user._id.toString();
             const isAdmin = String(req.user.role || '').toLowerCase() === 'admin';
 
             if (!isOwner && !isAdmin) {
                 return next(
-                    CustomErrorHandler.unAuthorized('You are not authorized to delete this review.')
+                    CustomErrorHandler.forbidden('You are not authorized to delete this review.')
                 );
             }
 
-            // Cloudinary se saari images & video permanently delete karo
             if (Array.isArray(review.images) && review.images.length > 0) {
                 for (const img of review.images) {
                     await destroyFromCloudinary(img.publicId, 'image');
@@ -293,23 +297,22 @@ const reviewController = {
 
             const productId = review.product;
             await Review.findByIdAndDelete(reviewId);
-
-            // Rating recalculate karo (0 bache toh 0 set hoga)
             await recalculateProductRating(productId);
 
             return res.status(200).json({
                 success: true,
                 message: 'Review deleted successfully.',
-                data: { _id: reviewId }
+                data: { _id: reviewId },
             });
         } catch (err) {
             return next(err);
         }
     },
-    // 4. ADMIN OFFICIAL REPLY (Add ya Edit)
+
+    // 4. ADMIN OFFICIAL REPLY
     async replyToReview(req, res, next) {
         const replySchema = Joi.object({
-            comment: Joi.string().trim().min(2).max(500).required()
+            comment: Joi.string().trim().min(2).max(500).required(),
         });
 
         const { error, value } = replySchema.validate(req.body);
@@ -328,12 +331,11 @@ const reviewController = {
             review.adminReply = {
                 comment: value.comment,
                 repliedAt: new Date(),
-                repliedBy: req.user._id
+                repliedBy: req.user._id,
             };
 
             await review.save();
 
-            // User populate karo taaki frontend card par customer ka naam gayab na ho
             const populatedReview = await Review.findById(review._id).populate(
                 'user',
                 'name fullName full_name'
@@ -344,14 +346,14 @@ const reviewController = {
                 message: isEditing
                     ? 'Studio reply updated successfully! ✨'
                     : 'Official studio reply posted! 💎',
-                data: populatedReview
+                data: populatedReview,
             });
         } catch (err) {
             return next(err);
         }
     },
 
-    // 5. ADMIN REPLY DELETE (Sirf reply hatega, customer review nahi)
+    // 5. ADMIN REPLY DELETE
     async deleteAdminReply(req, res, next) {
         try {
             const { reviewId } = req.params;
@@ -364,7 +366,7 @@ const reviewController = {
             review.adminReply = {
                 comment: null,
                 repliedAt: null,
-                repliedBy: null
+                repliedBy: null,
             };
 
             await review.save();
@@ -377,12 +379,12 @@ const reviewController = {
             return res.status(200).json({
                 success: true,
                 message: 'Studio reply removed.',
-                data: populatedReview
+                data: populatedReview,
             });
         } catch (err) {
             return next(err);
         }
-    }
+    },
 };
 
 export default reviewController;

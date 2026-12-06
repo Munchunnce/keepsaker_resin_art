@@ -14,7 +14,7 @@ const OTP_COOLDOWN_SECONDS = 60;
 const MAX_OTP_ATTEMPTS = 5;
 const WEAK_PINS = new Set(['000000', '111111', '123456', '654321', '999999', '121212', '112233']);
 
-// Helper 1: User-bound HMAC-SHA256 hash (DB mein kabhi plain OTP save nahi hoga)
+// User-bound HMAC-SHA256 hash (DB mein kabhi plain OTP save nahi hoga)
 const hashOtp = (userId, otp) => {
     const secret = process.env.JWT_SECRET;
     if (!secret) throw new Error('JWT_SECRET is required for OTP hashing.');
@@ -24,8 +24,7 @@ const hashOtp = (userId, otp) => {
         .digest('hex');
 };
 
-// Helper 2: Reusable MongoDB Atlas ACID Transaction Wrapper
-// Agar Phase 2 ka outer controller apna session pass karega toh wahi reuse hoga
+// Reusable MongoDB Atlas ACID Transaction Wrapper
 const runInTransaction = async (externalSession, work) => {
     if (externalSession) {
         return work(externalSession);
@@ -49,7 +48,7 @@ const walletService = {
         return Wallet.findOneAndUpdate(
             { user: userId },
             { $setOnInsert: { user: userId } },
-            { new: true, upsert: true, setDefaultsOnInsert: true }
+            { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
         );
     },
 
@@ -65,7 +64,7 @@ const walletService = {
         const wallet = await Wallet.findOne({ user: userId }).select('+pinHash');
 
         if (wallet.isFrozen) {
-            throw CustomErrorHandler.unAuthorized(
+            throw CustomErrorHandler.forbidden(
                 'Your LuxeResin Pay wallet is frozen. Please contact support.'
             );
         }
@@ -88,7 +87,7 @@ const walletService = {
         return { pinSet: true };
     },
 
-    // 3. VERIFY 6-DIGIT PIN (Intentionally outside ACID tx so failed attempts never rollback)
+    // 3. VERIFY 6-DIGIT PIN (Outside ACID tx + Atomic $inc + 403 Forbidden so axios never retries)
     async verifyPin(userId, rawPin) {
         const wallet = await Wallet.findOne({ user: userId }).select('+pinHash');
 
@@ -99,14 +98,14 @@ const walletService = {
         }
 
         if (wallet.isFrozen) {
-            throw CustomErrorHandler.unAuthorized(
+            throw CustomErrorHandler.forbidden(
                 'Your LuxeResin Pay wallet is frozen. Please contact support.'
             );
         }
 
         if (wallet.pinLockedUntil && wallet.pinLockedUntil > new Date()) {
             const minsLeft = Math.ceil((wallet.pinLockedUntil.getTime() - Date.now()) / 60000);
-            throw CustomErrorHandler.unAuthorized(
+            throw CustomErrorHandler.forbidden(
                 `Too many wrong PIN attempts. Wallet PIN locked for ${minsLeft} minute(s).`
             );
         }
@@ -114,21 +113,33 @@ const walletService = {
         const isMatch = await bcrypt.compare(String(rawPin || ''), wallet.pinHash);
 
         if (!isMatch) {
-            const nextAttempts = (wallet.failedPinAttempts || 0) + 1;
-            const update = { failedPinAttempts: nextAttempts };
+            // Atomic $inc: Concurrent brute-force requests 5-attempt lock bypass nahi kar sakti
+            const updatedWallet = await Wallet.findOneAndUpdate(
+                { _id: wallet._id },
+                { $inc: { failedPinAttempts: 1 } },
+                { returnDocument: 'after' }
+            );
 
-            if (nextAttempts >= MAX_PIN_ATTEMPTS) {
-                update.pinLockedUntil = new Date(Date.now() + PIN_LOCK_MINUTES * 60 * 1000);
-                update.failedPinAttempts = 0;
+            const attempts = updatedWallet?.failedPinAttempts || 1;
+
+            if (attempts >= MAX_PIN_ATTEMPTS) {
+                await Wallet.updateOne(
+                    { _id: wallet._id },
+                    {
+                        $set: {
+                            pinLockedUntil: new Date(Date.now() + PIN_LOCK_MINUTES * 60 * 1000),
+                            failedPinAttempts: 0
+                        }
+                    }
+                );
+                throw CustomErrorHandler.forbidden(
+                    `Wallet PIN locked for ${PIN_LOCK_MINUTES} minutes due to multiple failed attempts.`
+                );
             }
 
-            await Wallet.updateOne({ _id: wallet._id }, { $set: update });
-
-            const remaining = MAX_PIN_ATTEMPTS - nextAttempts;
-            throw CustomErrorHandler.unAuthorized(
-                remaining > 0
-                    ? `Invalid Wallet PIN. ${remaining} attempt(s) remaining.`
-                    : `Wallet PIN locked for ${PIN_LOCK_MINUTES} minutes due to multiple failed attempts.`
+            const remaining = MAX_PIN_ATTEMPTS - attempts;
+            throw CustomErrorHandler.forbidden(
+                `Invalid Wallet PIN. ${remaining} attempt(s) remaining.`
             );
         }
 
@@ -150,12 +161,11 @@ const walletService = {
         );
 
         if (wallet.isFrozen) {
-            throw CustomErrorHandler.unAuthorized(
+            throw CustomErrorHandler.forbidden(
                 'Your LuxeResin Pay wallet is frozen. PIN reset is disabled.'
             );
         }
 
-        // 60-second anti-spam cooldown
         if (wallet.pinResetLastSentAt) {
             const elapsedSec = Math.floor(
                 (Date.now() - wallet.pinResetLastSentAt.getTime()) / 1000
@@ -168,7 +178,6 @@ const walletService = {
             }
         }
 
-        // Cryptographically secure 6-digit OTP
         const rawOtp = crypto.randomInt(100000, 1000000).toString();
         const otpHash = hashOtp(userId, rawOtp);
         const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
@@ -208,7 +217,7 @@ const walletService = {
         }
 
         if (wallet.isFrozen) {
-            throw CustomErrorHandler.unAuthorized(
+            throw CustomErrorHandler.forbidden(
                 'Your LuxeResin Pay wallet is frozen. PIN reset is disabled.'
             );
         }
@@ -233,7 +242,6 @@ const walletService = {
             throw CustomErrorHandler.badRequest('OTP has expired. Please request a new one.');
         }
 
-        // Timing-safe HMAC verification
         const expectedBuf = Buffer.from(wallet.pinResetOtpHash, 'utf8');
         const receivedBuf = Buffer.from(hashOtp(userId, otp), 'utf8');
         const isOtpValid =
@@ -241,10 +249,15 @@ const walletService = {
             crypto.timingSafeEqual(expectedBuf, receivedBuf);
 
         if (!isOtpValid) {
-            const nextAttempts = (wallet.pinResetOtpAttempts || 0) + 1;
+            const updated = await Wallet.findOneAndUpdate(
+                { _id: wallet._id },
+                { $inc: { pinResetOtpAttempts: 1 } },
+                { returnDocument: 'after' }
+            ).select('+pinResetOtpAttempts');
+
+            const nextAttempts = updated?.pinResetOtpAttempts || 1;
 
             if (nextAttempts >= MAX_OTP_ATTEMPTS) {
-                // 5 galat attempts par OTP turant destroy karo
                 await Wallet.updateOne(
                     { _id: wallet._id },
                     {
@@ -255,22 +268,16 @@ const walletService = {
                         }
                     }
                 );
-                throw CustomErrorHandler.unAuthorized(
+                throw CustomErrorHandler.forbidden(
                     'Too many invalid OTP attempts. OTP invalidated — please request a new one.'
                 );
             }
-
-            await Wallet.updateOne(
-                { _id: wallet._id },
-                { $set: { pinResetOtpAttempts: nextAttempts } }
-            );
 
             throw CustomErrorHandler.badRequest(
                 `Invalid OTP. ${MAX_OTP_ATTEMPTS - nextAttempts} attempt(s) left.`
             );
         }
 
-        // OTP verified -> Hash new PIN (bcrypt 12 rounds), wipe OTP, aur PIN lock clear karo
         const newPinHash = await bcrypt.hash(String(newPin), SALT_ROUNDS);
 
         await Wallet.updateOne(
@@ -310,7 +317,7 @@ const walletService = {
             }
 
             if (userId && existingTx.user.toString() !== userId.toString()) {
-                throw CustomErrorHandler.unAuthorized(
+                throw CustomErrorHandler.forbidden(
                     'Not authorized to verify this wallet top-up.'
                 );
             }
@@ -347,7 +354,7 @@ const walletService = {
                         razorpayPaymentId
                     }
                 },
-                { new: true, session }
+                { returnDocument: 'after', session }
             );
 
             if (!claimedTx) {
@@ -371,7 +378,7 @@ const walletService = {
                         lifetimeCreditedInPaise: claimedTx.amountInPaise
                     }
                 },
-                { new: true, session }
+                { returnDocument: 'after', session }
             );
 
             if (!updatedWallet) {
@@ -381,7 +388,7 @@ const walletService = {
             const balanceAfterInPaise = updatedWallet.balanceInPaise;
             const balanceBeforeInPaise = balanceAfterInPaise - claimedTx.amountInPaise;
 
-            // Step C: Finalize Immutable Passbook Row (Commits atomically with Step B)
+            // Step C: Finalize Immutable Passbook Row
             const completedTx = await WalletTransaction.findByIdAndUpdate(
                 claimedTx._id,
                 {
@@ -393,7 +400,7 @@ const walletService = {
                         'metadata.creditedAt': new Date()
                     }
                 },
-                { new: true, session }
+                { returnDocument: 'after', session }
             );
 
             return {
@@ -404,7 +411,6 @@ const walletService = {
         });
     },
 
-    // 7. ACID ATOMIC DEBIT FOR CHECKOUT (Race-Condition & Crash Proof — Phase 2 Ready)
     // 7. ACID ATOMIC DEBIT FOR CHECKOUT (Deadlock-Free)
     async debitWallet({
         userId,
@@ -430,7 +436,6 @@ const walletService = {
             await this.verifyPin(userId, pin);
         }
 
-        // Sirf tabhi getOrCreateWallet chalao jab koi outer ACID session active NA ho
         if (!externalSession) {
             await this.getOrCreateWallet(userId);
         }
@@ -442,12 +447,11 @@ const walletService = {
                     throw CustomErrorHandler.notFound('LuxeResin Pay wallet not found.');
                 }
                 if (wallet.isFrozen) {
-                    throw CustomErrorHandler.unAuthorized(
+                    throw CustomErrorHandler.forbidden(
                         'Your LuxeResin Pay wallet is frozen. Please contact support.'
                     );
                 }
 
-                // Step A: Idempotency check
                 const existingTx = await WalletTransaction.findOne({ idempotencyKey }).session(
                     session
                 );
@@ -459,7 +463,6 @@ const walletService = {
                     };
                 }
 
-                // Step B: Conditional Atomic Balance Guard
                 const updatedWallet = await Wallet.findOneAndUpdate(
                     {
                         _id: wallet._id,
@@ -484,7 +487,6 @@ const walletService = {
                 const balanceAfterInPaise = updatedWallet.balanceInPaise;
                 const balanceBeforeInPaise = balanceAfterInPaise + amountInPaise;
 
-                // Step C: Immutable Ledger Entry
                 const [completedTx] = await WalletTransaction.create(
                     [
                         {

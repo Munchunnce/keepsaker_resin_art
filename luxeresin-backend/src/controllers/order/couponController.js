@@ -8,43 +8,49 @@ const couponController = {
         const couponSchema = Joi.object({
             code: Joi.string().trim().uppercase().required(),
             discountType: Joi.string().valid('PERCENTAGE', 'FLAT').required(),
-            discountValue: Joi.number().required(),
-            minCartValue: Joi.number().default(0),
-            expiryDate: Joi.date().required()
+            discountValue: Joi.number().min(1).required(),
+            minCartValue: Joi.number().min(0).default(0),
+            expiryDate: Joi.date().required(),
         });
 
         const { error, value } = couponSchema.validate(req.body);
         if (error) return next(error);
 
+        if (value.discountType === 'PERCENTAGE' && value.discountValue > 100) {
+            return next(CustomErrorHandler.badRequest('Percentage discount cannot exceed 100%.'));
+        }
+
         try {
             const exist = await Coupon.findOne({ code: value.code });
-            if (exist) return next(CustomErrorHandler.alreadyExist('This coupon code already exists.'));
+            if (exist) {
+                return next(CustomErrorHandler.alreadyExists('This coupon code already exists.'));
+            }
 
             const coupon = await Coupon.create(value);
             return res.status(201).json({
                 success: true,
                 message: 'Coupon created successfully!',
-                data: coupon
+                data: coupon,
             });
         } catch (err) {
             return next(err);
         }
     },
 
-    // 2. GET ALL COUPONS (Admin - Page refresh par saare coupons dikhane ke liye)
+    // 2. GET ALL COUPONS (Admin)
     async getAllCoupons(req, res, next) {
         try {
             const coupons = await Coupon.find().sort({ createdAt: -1 });
             return res.status(200).json({
                 success: true,
-                data: coupons
+                data: coupons,
             });
         } catch (err) {
             return next(err);
         }
     },
 
-    // 🚀 3. DELETE COUPON (Admin - Expired ya galat coupon hatane ke liye)
+    // 3. DELETE COUPON (Admin)
     async deleteCoupon(req, res, next) {
         try {
             const coupon = await Coupon.findByIdAndDelete(req.params.id);
@@ -53,73 +59,103 @@ const couponController = {
             return res.status(200).json({
                 success: true,
                 message: 'Coupon deleted successfully!',
-                id: req.params.id
+                id: req.params.id,
             });
         } catch (err) {
             return next(err);
         }
     },
 
-    // 4. APPLY COUPON (Customer Cart - With Live FAANG Math)
+    // 4. APPLY COUPON (Customer Cart — Zero-Trust Live Math + Null Guard)
     async applyCoupon(req, res, next) {
         const { code } = req.body;
-        if (!code) return next(CustomErrorHandler.badRequest('Please enter a coupon code.'));
+        if (!code || !String(code).trim()) {
+            return next(CustomErrorHandler.badRequest('Please enter a coupon code.'));
+        }
 
         try {
             const cart = await Cart.findOne({ user: req.user._id }).populate('items.product');
-            
+
             if (!cart || !cart.items || cart.items.length === 0) {
                 return next(CustomErrorHandler.badRequest('Your cart is empty.'));
             }
 
-            const coupon = await Coupon.findOne({ code: code.toUpperCase() });
-            
+            const coupon = await Coupon.findOne({ code: String(code).trim().toUpperCase() });
+
             if (!coupon) return next(CustomErrorHandler.notFound('Invalid coupon code.'));
-            if (!coupon.isActive) return next(CustomErrorHandler.badRequest('This coupon is no longer active.'));
-            if (new Date(coupon.expiryDate) < new Date()) return next(CustomErrorHandler.badRequest('This coupon has expired.'));
+            if (!coupon.isActive) {
+                return next(CustomErrorHandler.badRequest('This coupon is no longer active.'));
+            }
+            if (new Date(coupon.expiryDate) < new Date()) {
+                return next(CustomErrorHandler.badRequest('This coupon has expired.'));
+            }
+
             const alreadyUsed = coupon.usedBy?.some(
                 (userId) => userId.toString() === req.user._id.toString()
             );
             if (alreadyUsed) {
-                return next(CustomErrorHandler.badRequest('You have already used this coupon code once!'));
+                return next(
+                    CustomErrorHandler.badRequest('You have already used this coupon code once!')
+                );
             }
 
-            // --- ZERO-TRUST LIVE MATH ---
             let currentCartTotal = 0;
 
             for (const item of cart.items) {
                 const product = item.product;
-                let itemPrice = product.discountPrice > 0 ? product.discountPrice : product.basePrice;
-
-                if (item.selectedSize && product.sizes && product.sizes.length > 0) {
-                    const sizeData = product.sizes.find(s => s.sizeLabel === item.selectedSize);
-                    if (sizeData) itemPrice += sizeData.priceModifier;
+                if (!product || !product.isActive || !product.inStock) {
+                    return next(
+                        CustomErrorHandler.badRequest(
+                            'Please remove unavailable or out-of-stock items from your cart before applying a coupon.'
+                        )
+                    );
                 }
 
-                if (item.selectedAddons && item.selectedAddons.length > 0 && product.addons) {
-                    item.selectedAddons.forEach(addonName => {
-                        const addonData = product.addons.find(a => a.addonName === addonName);
-                        if (addonData) itemPrice += addonData.extraPrice;
+                const basePrice = Number(product.basePrice) || 0;
+                const discountPrice = Number(product.discountPrice) || 0;
+                let itemPrice =
+                    discountPrice > 0 && discountPrice < basePrice ? discountPrice : basePrice;
+
+                if (item.selectedSize && Array.isArray(product.sizes) && product.sizes.length > 0) {
+                    const sizeData = product.sizes.find((s) => s.sizeLabel === item.selectedSize);
+                    if (sizeData) itemPrice += Number(sizeData.priceModifier) || 0;
+                }
+
+                if (
+                    Array.isArray(item.selectedAddons) &&
+                    item.selectedAddons.length > 0 &&
+                    Array.isArray(product.addons)
+                ) {
+                    item.selectedAddons.forEach((addonEntry) => {
+                        const addonName =
+                            typeof addonEntry === 'string' ? addonEntry : addonEntry?.addonName;
+                        const addonData = product.addons.find((a) => a.addonName === addonName);
+                        if (addonData) itemPrice += Number(addonData.extraPrice) || 0;
                     });
                 }
 
-                currentCartTotal += (itemPrice * item.quantity);
+                currentCartTotal += itemPrice * Math.max(1, Number(item.quantity) || 1);
             }
 
-            // FIXED TYPO: coupon.minCartValue - currentCartTotal
             if (currentCartTotal < coupon.minCartValue) {
-                return next(CustomErrorHandler.badRequest(`You need to add ₹${coupon.minCartValue - currentCartTotal} more to use this coupon.`));
+                return next(
+                    CustomErrorHandler.badRequest(
+                        `You need to add ₹${coupon.minCartValue - currentCartTotal} more to use this coupon.`
+                    )
+                );
             }
 
             let discountAmount = 0;
             if (coupon.discountType === 'FLAT') {
-                discountAmount = coupon.discountValue; 
-                if (discountAmount > currentCartTotal) discountAmount = currentCartTotal; 
+                discountAmount = Math.min(coupon.discountValue, currentCartTotal);
             } else if (coupon.discountType === 'PERCENTAGE') {
-                discountAmount = Math.round((currentCartTotal * coupon.discountValue) / 100);
+                discountAmount = Math.min(
+                    Math.round((currentCartTotal * coupon.discountValue) / 100),
+                    currentCartTotal
+                );
             }
 
-            const finalAmountToPay = currentCartTotal - discountAmount;
+            const finalAmountToPay = Math.max(0, currentCartTotal - discountAmount);
 
             return res.status(200).json({
                 success: true,
@@ -127,15 +163,14 @@ const couponController = {
                 data: {
                     code: coupon.code,
                     originalTotal: currentCartTotal,
-                    discountAmount: discountAmount,
-                    finalTotal: finalAmountToPay
-                }
+                    discountAmount,
+                    finalTotal: finalAmountToPay,
+                },
             });
-
         } catch (err) {
             return next(err);
         }
-    }
+    },
 };
 
 export default couponController;
