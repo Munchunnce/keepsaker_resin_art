@@ -149,6 +149,7 @@ router.post("/wallet/topup/verify", auth, walletSensitiveLimiter, walletControll
 // Admin Security & Ledger Reconciliation
 router.put("/admin/wallet/:userId/freeze", auth, admin, walletController.adminToggleFreeze);
 router.get("/admin/wallet/:userId/audit", auth, admin, walletController.adminAuditWallet);
+router.get('/admin/wallets', [auth, admin], walletController.adminGetAllWallets);
 
 // ==========================================
 // 10. ORDER ROUTES
