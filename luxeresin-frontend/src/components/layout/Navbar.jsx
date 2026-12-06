@@ -120,38 +120,44 @@ const Navbar = () => {
                   {firstName}
                 </span>
 
-                <Link
-                  to="/my-orders"
-                  className="text-[10px] font-black uppercase tracking-[0.18em] text-gray-400 hover:text-white transition-colors whitespace-nowrap"
-                >
-                  Orders
-                </Link>
-                <Link
-                  to="/luxeresin-pay"
-                  className="px-3 py-1.5 rounded-sm border border-[#D4AF37]/45 bg-[#D4AF37]/10 text-[#FCF6BA] text-xs font-black uppercase tracking-widest hover:bg-[#D4AF37] hover:text-black transition-all"
-                >
-                  ✦ LuxeResin Pay
-                </Link>
+                {/* CUSTOMER-ONLY LINKS (Admin ke liye hidden) */}
+                {!isAdmin && (
+                  <>
+                    <Link
+                      to="/my-orders"
+                      className="text-[10px] font-black uppercase tracking-[0.18em] text-gray-400 hover:text-white transition-colors whitespace-nowrap"
+                    >
+                      Orders
+                    </Link>
 
-                {/* CART BUTTON */}
-                <Link
-                  to="/cart"
-                  className="relative p-2 text-gray-400 hover:text-[#D4AF37] transition-colors"
-                >
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth="2"
-                      d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z"
-                    />
-                  </svg>
-                  {totalCartItems > 0 && (
-                    <span className="absolute top-0 right-0 inline-flex items-center justify-center w-4 h-4 text-[9px] font-black text-black transform translate-x-1/4 -translate-y-1/4 bg-[#D4AF37] rounded-full shadow-[0_0_10px_rgba(212,175,55,0.5)]">
-                      {totalCartItems}
-                    </span>
-                  )}
-                </Link>
+                    <Link
+                      to="/luxeresin-pay"
+                      className="px-3 py-1.5 rounded-sm border border-[#D4AF37]/45 bg-[#D4AF37]/10 text-[#FCF6BA] text-xs font-black uppercase tracking-widest hover:bg-[#D4AF37] hover:text-black transition-all whitespace-nowrap"
+                    >
+                      ✦ LuxeResin Pay
+                    </Link>
+
+                    {/* CART BUTTON */}
+                    <Link
+                      to="/cart"
+                      className="relative p-2 text-gray-400 hover:text-[#D4AF37] transition-colors"
+                    >
+                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="2"
+                          d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z"
+                        />
+                      </svg>
+                      {totalCartItems > 0 && (
+                        <span className="absolute top-0 right-0 inline-flex items-center justify-center w-4 h-4 text-[9px] font-black text-black transform translate-x-1/4 -translate-y-1/4 bg-[#D4AF37] rounded-full shadow-[0_0_10px_rgba(212,175,55,0.5)]">
+                          {totalCartItems}
+                        </span>
+                      )}
+                    </Link>
+                  </>
+                )}
 
                 <button
                   onClick={handleLogout}
@@ -180,7 +186,7 @@ const Navbar = () => {
 
           {/* RIGHT: MOBILE & TABLET CART + HAMBURGER BUTTON (< 1024px) */}
           <div className="flex lg:hidden items-center space-x-3">
-            {isAuthenticated && (
+            {isAuthenticated && !isAdmin && (
               <Link
                 to="/cart"
                 onClick={closeMobileMenu}
@@ -300,34 +306,38 @@ const Navbar = () => {
           <div className="pt-2">
             {isAuthenticated ? (
               <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-black uppercase tracking-[0.2em] text-[#D4AF37]">
-                  Welcome, {firstName}
-                </span>
-                <Link
-                  to="/my-orders"
-                  onClick={closeMobileMenu}
-                  className="text-xs font-black uppercase tracking-[0.2em] text-gray-300 hover:text-white underline underline-offset-4"
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black uppercase tracking-[0.2em] text-[#D4AF37]">
+                    Welcome, {firstName}
+                  </span>
+                  {!isAdmin && (
+                    <Link
+                      to="/my-orders"
+                      onClick={closeMobileMenu}
+                      className="text-xs font-black uppercase tracking-[0.2em] text-gray-300 hover:text-white underline underline-offset-4"
+                    >
+                      My Orders
+                    </Link>
+                  )}
+                </div>
+
+                {!isAdmin && (
+                  <Link
+                    to="/luxeresin-pay"
+                    onClick={closeMobileMenu}
+                    className="block w-full py-3 text-center rounded-sm border border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#FCF6BA] text-xs font-black uppercase tracking-[0.2em] hover:bg-[#D4AF37] hover:text-black transition-all"
+                  >
+                    ✦ Open LuxeResin Pay Vault
+                  </Link>
+                )}
+
+                <button
+                  onClick={handleLogout}
+                  className="w-full py-3 text-xs font-black uppercase tracking-[0.2em] text-red-400 border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 rounded-sm transition-all cursor-pointer"
                 >
-                  My Orders
-                </Link>
+                  Lock Vault (Logout)
+                </button>
               </div>
-
-              <Link
-                to="/luxeresin-pay"
-                onClick={closeMobileMenu}
-                className="block w-full py-3 text-center rounded-sm border border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#FCF6BA] text-xs font-black uppercase tracking-[0.2em] hover:bg-[#D4AF37] hover:text-black transition-all"
-              >
-                ✦ Open LuxeResin Pay Vault
-              </Link>
-
-              <button
-                onClick={handleLogout}
-                className="w-full py-3 text-xs font-black uppercase tracking-[0.2em] text-red-400 border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 rounded-sm transition-all cursor-pointer"
-              >
-                Lock Vault (Logout)
-              </button>
-            </div>
             ) : (
               <div className="grid grid-cols-2 gap-3">
                 <Link
