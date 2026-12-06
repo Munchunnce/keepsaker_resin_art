@@ -1,17 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchAllOrders, updateOrderLive, updateOrderStatus } from '../../features/order/orderSlice';
+import { createAuthenticatedSocket } from '../../utils/socket';
 import toast from 'react-hot-toast';
-import { io } from 'socket.io-client';
 
-const getSocketUrl = () => {
-    const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
-    try {
-        return new URL(apiBaseUrl).origin;
-    } catch {
-        return apiBaseUrl.replace(/\/api\/v1(\/auth)?\/?$/, '');
-    }
-};
+const PAGE_LIMIT = 10;
 
 const getErrorMessage = (err, fallback) =>
     typeof err === 'string'
@@ -60,34 +53,47 @@ const getStatusSelectStyle = (status) => {
 
 const AdminOrders = () => {
     const dispatch = useDispatch();
-    const { allOrders, loading } = useSelector((state) => state.order);
+    const { allOrders, adminMeta, loading } = useSelector((state) => state.order);
     const { user } = useSelector((state) => state.auth);
+    const [page, setPage] = useState(1);
     const [updatingId, setUpdatingId] = useState(null);
+    const pageRef = useRef(page);
+
+    useEffect(() => {
+        pageRef.current = page;
+    }, [page]);
 
     const userData = user?.user || user?.data || user;
     const isAdmin = userData?.role?.toLowerCase() === 'admin';
 
+    // Fetch current page
     useEffect(() => {
         if (!isAdmin) return;
-        dispatch(fetchAllOrders());
+        dispatch(fetchAllOrders({ page, limit: PAGE_LIMIT }));
+    }, [dispatch, isAdmin, page]);
 
-        // LIVE SOCKET.IO MAGIC FOR ADMIN DASHBOARD
-        const socket = io(getSocketUrl());
+    // Authenticated private admins_room socket (never reconnects on page change)
+    useEffect(() => {
+        if (!isAdmin) return;
 
-        socket.on('connect', () => {
-            console.log('✅ Admin Socket Connected! ID:', socket.id);
-        });
+        const socket = createAuthenticatedSocket();
 
-        // 1. Naya order aate hi live notification + refresh
         socket.on('new-order-placed', (newOrder) => {
             const shortId = newOrder?._id ? newOrder._id.slice(-6).toUpperCase() : 'NEW';
             toast.success(`🚨 New Order Alert! #${shortId} placed just now.`, {
                 style: { background: '#0a0a0a', color: '#D4AF37', border: '1px solid #D4AF37' },
             });
-            dispatch(fetchAllOrders());
+            dispatch(fetchAllOrders({ page: pageRef.current, limit: PAGE_LIMIT }));
         });
 
-        // 2. Status update sync with Redux
+        socket.on('order-cancelled-by-customer', (cancelledOrder) => {
+            const shortId = cancelledOrder?._id ? cancelledOrder._id.slice(-6).toUpperCase() : '';
+            toast.error(`⚠️ Order #${shortId} was cancelled by customer.`);
+            if (cancelledOrder?._id) {
+                dispatch(updateOrderLive(cancelledOrder));
+            }
+        });
+
         socket.on('order-status-updated', (updatedOrder) => {
             if (updatedOrder?._id) {
                 dispatch(updateOrderLive(updatedOrder));
@@ -100,15 +106,16 @@ const AdminOrders = () => {
     }, [dispatch, isAdmin]);
 
     const safeOrders = Array.isArray(allOrders) ? allOrders : [];
+    const totalOrders = adminMeta?.totalOrders ?? safeOrders.length;
+    const totalPages = Math.max(1, adminMeta?.totalPages || 1);
 
-    // Status Change Handler (with per-row busy lock)
     const handleStatusChange = async (orderId, newStatus) => {
         if (updatingId === orderId) return;
         try {
             setUpdatingId(orderId);
             await dispatch(updateOrderStatus({ id: orderId, orderStatus: newStatus })).unwrap();
             toast.success(`Order status changed to ${newStatus} ⚡`);
-            dispatch(fetchAllOrders());
+            dispatch(fetchAllOrders({ page, limit: PAGE_LIMIT }));
         } catch (error) {
             toast.error(getErrorMessage(error, 'Failed to update status'));
         } finally {
@@ -116,7 +123,6 @@ const AdminOrders = () => {
         }
     };
 
-    // 1-Click Parcel Label Copy
     const handleCopyAddress = async (order) => {
         const addr = order?.shippingAddress;
         if (!addr) {
@@ -158,7 +164,7 @@ const AdminOrders = () => {
                     </p>
                 </div>
                 <span className="text-xs font-black uppercase tracking-widest text-gray-500">
-                    Total Orders: <span className="text-[#D4AF37]">{safeOrders.length}</span>
+                    Total Orders: <span className="text-[#D4AF37]">{totalOrders}</span>
                 </span>
             </div>
 
@@ -197,7 +203,6 @@ const AdminOrders = () => {
                                             key={order._id}
                                             className="hover:bg-white/[0.02] transition-colors align-top"
                                         >
-                                            {/* ORDER ID & DATE */}
                                             <td className="px-6 py-5 whitespace-nowrap">
                                                 <p className="font-bold text-white tracking-wide font-mono">
                                                     #{order._id?.slice(-6).toUpperCase()}
@@ -213,7 +218,6 @@ const AdminOrders = () => {
                                                 </p>
                                             </td>
 
-                                            {/* FULL SHIPPING ADDRESS FOR PARCEL DISPATCH */}
                                             <td className="px-6 py-5 min-w-[260px] max-w-[340px]">
                                                 <div className="flex items-center justify-between gap-2">
                                                     <p className="font-bold text-white">
@@ -250,7 +254,6 @@ const AdminOrders = () => {
                                                 </p>
                                             </td>
 
-                                            {/* ITEMS TO PACK */}
                                             <td className="px-6 py-5 min-w-[210px] max-w-[280px]">
                                                 <span className="inline-block px-2.5 py-0.5 bg-white/5 rounded-sm font-bold text-white text-[11px] border border-white/10 mb-2">
                                                     {order.orderItems?.length || 0}{' '}
@@ -279,7 +282,6 @@ const AdminOrders = () => {
                                                 </div>
                                             </td>
 
-                                            {/* TOTAL PAID & PAYMENT STATUS BADGE */}
                                             <td className="px-6 py-5 whitespace-nowrap">
                                                 <p className="font-bold text-[#D4AF37] text-lg tracking-tight">
                                                     ₹{Number(order.finalTotal || 0).toLocaleString('en-IN')}
@@ -301,7 +303,6 @@ const AdminOrders = () => {
                                                 )}
                                             </td>
 
-                                            {/* LIVE STATUS ACTION */}
                                             <td className="px-6 py-5 whitespace-nowrap">
                                                 <select
                                                     disabled={isUpdating}
@@ -349,6 +350,34 @@ const AdminOrders = () => {
                         </tbody>
                     </table>
                 </div>
+
+                {/* PAGINATION FOOTER */}
+                {totalPages > 1 && (
+                    <div className="px-6 py-4 border-t border-white/5 bg-[#070707] flex items-center justify-between text-xs">
+                        <span className="text-gray-400 font-bold">
+                            Page <span className="text-white">{page}</span> of{' '}
+                            <span className="text-white">{totalPages}</span> ({totalOrders} orders)
+                        </span>
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                disabled={page <= 1 || loading}
+                                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                                className="px-3.5 py-1.5 rounded-sm border border-white/10 text-gray-300 hover:border-[#D4AF37]/50 hover:text-[#D4AF37] disabled:opacity-35 cursor-pointer font-bold uppercase tracking-wider text-[10px]"
+                            >
+                                ← Prev
+                            </button>
+                            <button
+                                type="button"
+                                disabled={page >= totalPages || loading}
+                                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                                className="px-3.5 py-1.5 rounded-sm border border-white/10 text-gray-300 hover:border-[#D4AF37]/50 hover:text-[#D4AF37] disabled:opacity-35 cursor-pointer font-bold uppercase tracking-wider text-[10px]"
+                            >
+                                Next →
+                            </button>
+                        </div>
+                    </div>
+                )}
             </div>
         </div>
     );
