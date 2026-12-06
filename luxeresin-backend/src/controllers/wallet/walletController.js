@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import Joi from 'joi';
@@ -529,6 +530,84 @@ const walletController = {
                 success: true,
                 message: value.isFrozen ? 'Wallet frozen successfully.' : 'Wallet unfrozen successfully.',
                 data: formatWalletResponse(wallet),
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+
+    // 6B. ADMIN: LIST ALL WALLETS + GLOBAL VAULT FLOAT SUMMARY
+    async adminGetAllWallets(req, res, next) {
+        try {
+            const page = Math.max(1, Number(req.query.page) || 1);
+            const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
+            const skip = (page - 1) * limit;
+            const search = String(req.query.search || '').trim();
+            const status = String(req.query.status || 'ALL').toUpperCase();
+
+            const filter = {};
+            if (status === 'FROZEN') filter.isFrozen = true;
+            if (status === 'ACTIVE') filter.isFrozen = false;
+
+            if (search) {
+                const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const matchedUsers = await User.find({
+                    $or: [
+                        { full_name: { $regex: escaped, $options: 'i' } },
+                        { email: { $regex: escaped, $options: 'i' } },
+                    ],
+                }).select('_id');
+
+                const userIds = matchedUsers.map((u) => u._id);
+                if (mongoose.Types.ObjectId.isValid(search)) {
+                    userIds.push(new mongoose.Types.ObjectId(search));
+                }
+                filter.user = { $in: userIds };
+            }
+
+            const [wallets, totalWallets, globalSummary] = await Promise.all([
+                Wallet.find(filter)
+                    .populate('user', 'full_name email role')
+                    .sort({ balanceInPaise: -1, updatedAt: -1 })
+                    .skip(skip)
+                    .limit(limit),
+                Wallet.countDocuments(filter),
+                Wallet.aggregate([
+                    {
+                        $group: {
+                            _id: null,
+                            totalWallets: { $sum: 1 },
+                            frozenWallets: { $sum: { $cond: ['$isFrozen', 1, 0] } },
+                            totalFloatInPaise: { $sum: '$balanceInPaise' },
+                            totalCreditedInPaise: { $sum: '$lifetimeCreditedInPaise' },
+                            totalDebitedInPaise: { $sum: '$lifetimeDebitedInPaise' },
+                        },
+                    },
+                ]),
+            ]);
+
+            const agg = globalSummary[0] || {};
+
+            return res.status(200).json({
+                success: true,
+                data: wallets.map((w) => ({
+                    ...formatWalletResponse(w),
+                    user: w.user,
+                })),
+                summary: {
+                    totalWallets: agg.totalWallets || 0,
+                    frozenWallets: agg.frozenWallets || 0,
+                    activeWallets: (agg.totalWallets || 0) - (agg.frozenWallets || 0),
+                    totalFloatInRupees: Number(((agg.totalFloatInPaise || 0) / 100).toFixed(2)),
+                    totalCreditedInRupees: Number(((agg.totalCreditedInPaise || 0) / 100).toFixed(2)),
+                    totalDebitedInRupees: Number(((agg.totalDebitedInPaise || 0) / 100).toFixed(2)),
+                },
+                meta: {
+                    totalWallets,
+                    currentPage: page,
+                    totalPages: Math.max(1, Math.ceil(totalWallets / limit)),
+                    limit,
+                },
             });
         } catch (err) {
             return next(err);
