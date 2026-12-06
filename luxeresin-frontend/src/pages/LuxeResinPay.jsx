@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { io } from 'socket.io-client';
+// import { io } from 'socket.io-client';
+import { createAuthenticatedSocket } from '../utils/socket';
 import toast from 'react-hot-toast';
 import axiosInstance from '../services/axiosInstance'; // Apne exact axiosInstance path se match karein
 import { loadRazorpayScript } from '../utils/loadRazorpay';
@@ -30,6 +31,8 @@ const LuxeResinPay = ({ user = null }) => {
     const [transactions, setTransactions] = useState([]);
     const [loadingPassbook, setLoadingPassbook] = useState(true);
     const [filterType, setFilterType] = useState('ALL'); // ALL | CREDIT | DEBIT
+    const filterTypeRef = useRef(filterType);
+    const fetchPassbookRef = useRef(null);
     const [page, setPage] = useState(1);
     const [meta, setMeta] = useState({ total: 0, totalPages: 1, currentPage: 1 });
 
@@ -119,20 +122,25 @@ const LuxeResinPay = ({ user = null }) => {
 
     // LIVE PRIVATE SOCKET SYNC (Server ke user_<id> room se)
     useEffect(() => {
-        const socketUrl = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
-        const socket = io(socketUrl, { withCredentials: true });
+        filterTypeRef.current = filterType;
+        fetchPassbookRef.current = fetchPassbook;
+    }, [filterType, fetchPassbook]);
+
+    // LIVE PRIVATE SOCKET SYNC (Sirf 1 baar connect hoga — filter tab badalne par disconnect nahi hoga)
+    useEffect(() => {
+        const socket = createAuthenticatedSocket();
 
         socket.on('wallet-balance-updated', (payload) => {
             if (payload?.wallet) {
                 setWallet((prev) => ({ ...(prev || {}), ...payload.wallet }));
-                fetchPassbook(1, filterType);
+                fetchPassbookRef.current?.(1, filterTypeRef.current);
             }
         });
 
         return () => {
             socket.disconnect();
         };
-    }, [fetchPassbook, filterType]);
+    }, []);
 
     // RAZORPAY UPI / PHONEPE / GPAY / CARD TOP-UP FLOW
     const handleTopup = async (e) => {

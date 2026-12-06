@@ -11,7 +11,9 @@ import { Link, useNavigate } from 'react-router-dom';
 import axiosInstance from '../services/axiosInstance';
 import WalletPinModal from '../components/wallet/WalletPinModal';
 import toast from 'react-hot-toast';
-import { io } from 'socket.io-client';
+// import { io } from 'socket.io-client';
+import { createAuthenticatedSocket } from '../utils/socket';
+import { loadRazorpayScript } from '../utils/loadRazorpay';
 
 // BESPOKE PROGRESS STEPS (100% Prepaid Flow)
 const BESPOKE_STEPS = [
@@ -26,26 +28,6 @@ const getErrorMessage = (err, fallback) =>
         ? err
         : err?.response?.data?.message || err?.message || fallback;
 
-const getSocketUrl = () => {
-    const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
-    try {
-        return new URL(apiBaseUrl).origin;
-    } catch {
-        return apiBaseUrl.replace(/\/api\/v1(\/auth)?\/?$/, '');
-    }
-};
-
-// Dynamic Razorpay SDK Loader
-const loadRazorpayScript = () =>
-    new Promise((resolve) => {
-        if (window.Razorpay) return resolve(true);
-        const script = document.createElement('script');
-        script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-        script.async = true;
-        script.onload = () => resolve(true);
-        script.onerror = () => resolve(false);
-        document.body.appendChild(script);
-    });
 
 const getOrderStatusBadge = (status) => {
     switch (status) {
@@ -149,9 +131,9 @@ const MyOrders = () => {
         };
     }, []);
 
-    // 2. USER-SCOPED LIVE SOCKET.IO (Standard + Bespoke Updates)
+    // 2. AUTHENTICATED PRIVATE SOCKET.IO (Standard + Bespoke + Live Wallet Sync)
     useEffect(() => {
-        const socket = io(getSocketUrl());
+        const socket = createAuthenticatedSocket();
 
         socket.on('order-status-updated', (updatedOrder) => {
             if (!updatedOrder?._id) return;
@@ -181,6 +163,12 @@ const MyOrders = () => {
             }
 
             dispatch(updateCustomArtLive(updatedReq));
+        });
+
+        socket.on('wallet-balance-updated', (payload) => {
+            if (payload?.wallet) {
+                setWallet((prev) => ({ ...(prev || {}), ...payload.wallet }));
+            }
         });
 
         return () => {

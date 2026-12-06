@@ -1,36 +1,14 @@
 import { useState, useEffect, useRef } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
+import { loadRazorpayScript } from "../utils/loadRazorpay";
 import { placeOrder } from "../features/order/orderSlice";
 import { clearCartOnLogout, fetchCart } from "../features/cart/cartSlice";
 import axiosInstance from "../services/axiosInstance";
 import WalletPinModal from "../components/wallet/WalletPinModal";
 import toast from "react-hot-toast";
 
-// Razorpay script safely load karega (duplicate script injection prevent karta hai)
-const loadRazorpayScript = () => {
-  return new Promise((resolve) => {
-    if (window.Razorpay) {
-      resolve(true);
-      return;
-    }
 
-    const existingScript = document.querySelector(
-      'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
-    );
-    if (existingScript) {
-      existingScript.addEventListener("load", () => resolve(true));
-      existingScript.addEventListener("error", () => resolve(false));
-      return;
-    }
-
-    const script = document.createElement("script");
-    script.src = "https://checkout.razorpay.com/v1/checkout.js";
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
-};
 
 const getAddonName = (addon) =>
   typeof addon === "string" ? addon : addon?.addonName || "";
