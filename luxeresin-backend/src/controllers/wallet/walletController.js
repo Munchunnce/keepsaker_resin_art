@@ -536,7 +536,7 @@ const walletController = {
         }
     },
 
-    // 6B. ADMIN: LIST ALL WALLETS + GLOBAL VAULT FLOAT SUMMARY
+    // 7A. ADMIN: LIST ALL CUSTOMER WALLETS + GLOBAL VAULT FLOAT SUMMARY
     async adminGetAllWallets(req, res, next) {
         try {
             const page = Math.max(1, Number(req.query.page) || 1);
@@ -545,21 +545,31 @@ const walletController = {
             const search = String(req.query.search || '').trim();
             const status = String(req.query.status || 'ALL').toUpperCase();
 
-            const filter = {};
+            // Admin accounts ko vault control aur float metrics se bahar rakhein
+            const adminUsers = await User.find({ role: 'Admin' }).select('_id').lean();
+            const adminIds = adminUsers.map((u) => u._id);
+            const adminIdSet = new Set(adminIds.map((id) => id.toString()));
+
+            const baseCustomerMatch = { user: { $nin: adminIds } };
+            const filter = { ...baseCustomerMatch };
+
             if (status === 'FROZEN') filter.isFrozen = true;
             if (status === 'ACTIVE') filter.isFrozen = false;
 
             if (search) {
                 const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
                 const matchedUsers = await User.find({
+                    role: { $ne: 'Admin' },
                     $or: [
                         { full_name: { $regex: escaped, $options: 'i' } },
                         { email: { $regex: escaped, $options: 'i' } },
                     ],
-                }).select('_id');
+                })
+                    .select('_id')
+                    .lean();
 
                 const userIds = matchedUsers.map((u) => u._id);
-                if (mongoose.Types.ObjectId.isValid(search)) {
+                if (mongoose.Types.ObjectId.isValid(search) && !adminIdSet.has(search)) {
                     userIds.push(new mongoose.Types.ObjectId(search));
                 }
                 filter.user = { $in: userIds };
@@ -573,6 +583,7 @@ const walletController = {
                     .limit(limit),
                 Wallet.countDocuments(filter),
                 Wallet.aggregate([
+                    { $match: baseCustomerMatch },
                     {
                         $group: {
                             _id: null,
