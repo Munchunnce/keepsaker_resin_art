@@ -211,6 +211,15 @@ const walletController = {
         const { error, value } = schema.validate(req.body);
         if (error) return next(error);
 
+        const weakPins = ['000000', '111111', '123456', '654321', '999999', '121212', '112233'];
+        if (weakPins.includes(value.newPin)) {
+            return next(
+                CustomErrorHandler.badRequest(
+                    'Please choose a stronger 6-digit PIN (avoid 123456 or repeated digits).'
+                )
+            );
+        }
+
         try {
             await walletService.verifyOtpAndResetPin({
                 userId: req.user._id,
@@ -546,7 +555,8 @@ const walletController = {
             const status = String(req.query.status || 'ALL').toUpperCase();
 
             // Admin accounts ko vault control aur float metrics se bahar rakhein
-            const adminUsers = await User.find({ role: 'Admin' }).select('_id').lean();
+            // const adminUsers = await User.find({ role: 'Admin' }).select('_id').lean();
+            const adminUsers = await User.find({ role: { $regex: /^admin$/i } }).select('_id').lean();
             const adminIds = adminUsers.map((u) => u._id);
             const adminIdSet = new Set(adminIds.map((id) => id.toString()));
 
@@ -559,7 +569,7 @@ const walletController = {
             if (search) {
                 const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
                 const matchedUsers = await User.find({
-                    role: { $ne: 'Admin' },
+                    role: { $not: /^admin$/i },
                     $or: [
                         { full_name: { $regex: escaped, $options: 'i' } },
                         { email: { $regex: escaped, $options: 'i' } },
