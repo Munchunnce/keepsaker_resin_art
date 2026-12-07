@@ -38,6 +38,70 @@ const formatWalletResponse = (wallet) => ({
     updatedAt: wallet.updatedAt,
 });
 
+// wallet pay tab close
+const reconcileUserPendingTopups = async (userId, io) => {
+    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const thirtyMinutesAgo = new Date(Date.now() - 30 * 60 * 1000);
+
+    const pendingTxns = await WalletTransaction.find({
+        user: userId,
+        category: 'TOPUP',
+        status: 'PENDING',
+        razorpayOrderId: { $exists: true, $ne: null },
+        createdAt: { $gte: twentyFourHoursAgo },
+    })
+        .sort({ createdAt: -1 })
+        .limit(5)
+        .lean();
+
+    if (!pendingTxns.length) return;
+
+    await Promise.all(
+        pendingTxns.map(async (tx) => {
+            try {
+                const paymentsRes = await razorpayInstance.orders.fetchPayments(tx.razorpayOrderId);
+                const items = paymentsRes?.items || [];
+                const capturedPayment = items.find((p) => p.status === 'captured');
+
+                if (capturedPayment) {
+                    const result = await walletService.completeTopup({
+                        razorpayOrderId: tx.razorpayOrderId,
+                        razorpayPaymentId: capturedPayment.id,
+                        expectedAmountInPaise: Number(capturedPayment.amount),
+                        source: 'AUTO_RECONCILE',
+                        userId,
+                    });
+
+                    if (io && !result.alreadyProcessed) {
+                        io.to(`user_${userId.toString()}`).emit('wallet-balance-updated', {
+                            wallet: formatWalletResponse(result.wallet),
+                        });
+                    }
+                    return;
+                }
+
+                // 30 min se purane failed/abandoned orders ko DB mein FAILED mark karein
+                const hasPendingAuth = items.some((p) =>
+                    ['created', 'authorized'].includes(p.status)
+                );
+                if (!hasPendingAuth && new Date(tx.createdAt) < thirtyMinutesAgo) {
+                    await WalletTransaction.updateOne(
+                        { _id: tx._id, status: 'PENDING' },
+                        {
+                            $set: {
+                                status: 'FAILED',
+                                'metadata.failureReason': 'Payment failed or abandoned at gateway',
+                            },
+                        }
+                    );
+                }
+            } catch (err) {
+                console.error(`⚠️ Auto-reconcile skipped for ${tx.razorpayOrderId}:`, err.message);
+            }
+        })
+    );
+};
+
 const maskEmail = (email = '') => {
     const [localPart, domain] = String(email).split('@');
     if (!localPart || !domain) return 'your registered email';
@@ -49,6 +113,7 @@ const walletController = {
     // 1. GET MY WALLET SUMMARY
     async getMyWallet(req, res, next) {
         try {
+            await reconcileUserPendingTopups(req.user._id, req.app.get('io'));
             const wallet = await walletService.getOrCreateWallet(req.user._id);
             return res.status(200).json({
                 success: true,
