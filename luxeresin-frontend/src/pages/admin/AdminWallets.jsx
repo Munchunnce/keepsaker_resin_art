@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react';
+import { useSelector } from 'react-redux';
 import axiosInstance from '../../services/axiosInstance';
 import toast from 'react-hot-toast';
 
 const PAGE_LIMIT = 12;
 
 const AdminWallets = () => {
+    const { user } = useSelector((state) => state.auth);
+    const currentAdminId = (user?.user || user?.data || user)?._id;
+
     const [wallets, setWallets] = useState([]);
     const [summary, setSummary] = useState({
         totalWallets: 0,
@@ -33,9 +37,13 @@ const AdminWallets = () => {
     const [auditResult, setAuditResult] = useState(null);
     const [auditingUserId, setAuditingUserId] = useState(null);
 
-    // ESLint-safe & race-condition proof data fetch (zero synchronous setState before await)
+    // ESLint-safe & race-condition proof data fetch (Admin rows strictly excluded)
     useEffect(() => {
         let isMounted = true;
+
+        const isAdminWallet = (w) =>
+            String(w.user?.role || '').toLowerCase() === 'admin' ||
+            (currentAdminId && String(w.user?._id) === String(currentAdminId));
 
         const loadWallets = async () => {
             try {
@@ -46,9 +54,74 @@ const AdminWallets = () => {
                 const res = await axiosInstance.get('/admin/wallets', { params });
                 if (!isMounted) return;
 
-                setWallets(Array.isArray(res.data?.data) ? res.data.data : []);
-                if (res.data?.summary) setSummary(res.data.summary);
-                if (res.data?.meta) setMeta(res.data.meta);
+                const rawWallets = Array.isArray(res.data?.data) ? res.data.data : [];
+                const adminWallets = rawWallets.filter(isAdminWallet);
+                const customerWallets = rawWallets.filter((w) => !isAdminWallet(w));
+
+                setWallets(customerWallets);
+
+                if (res.data?.summary) {
+                    if (adminWallets.length > 0) {
+                        const adminFrozen = adminWallets.filter((w) => w.isFrozen).length;
+                        const adminActive = adminWallets.length - adminFrozen;
+                        const adminFloat = adminWallets.reduce(
+                            (sum, w) => sum + Number(w.balanceInRupees || 0),
+                            0
+                        );
+                        const adminCredited = adminWallets.reduce(
+                            (sum, w) => sum + Number(w.lifetimeCreditedInRupees || 0),
+                            0
+                        );
+                        const adminDebited = adminWallets.reduce(
+                            (sum, w) => sum + Number(w.lifetimeDebitedInRupees || 0),
+                            0
+                        );
+
+                        setSummary({
+                            ...res.data.summary,
+                            totalWallets: Math.max(
+                                0,
+                                (res.data.summary.totalWallets || 0) - adminWallets.length
+                            ),
+                            frozenWallets: Math.max(
+                                0,
+                                (res.data.summary.frozenWallets || 0) - adminFrozen
+                            ),
+                            activeWallets: Math.max(
+                                0,
+                                (res.data.summary.activeWallets || 0) - adminActive
+                            ),
+                            totalFloatInRupees: Math.max(
+                                0,
+                                Number(((res.data.summary.totalFloatInRupees || 0) - adminFloat).toFixed(2))
+                            ),
+                            totalCreditedInRupees: Math.max(
+                                0,
+                                Number(
+                                    ((res.data.summary.totalCreditedInRupees || 0) - adminCredited).toFixed(2)
+                                )
+                            ),
+                            totalDebitedInRupees: Math.max(
+                                0,
+                                Number(
+                                    ((res.data.summary.totalDebitedInRupees || 0) - adminDebited).toFixed(2)
+                                )
+                            ),
+                        });
+                    } else {
+                        setSummary(res.data.summary);
+                    }
+                }
+
+                if (res.data?.meta) {
+                    setMeta({
+                        ...res.data.meta,
+                        totalWallets: Math.max(
+                            0,
+                            (res.data.meta.totalWallets || 0) - adminWallets.length
+                        ),
+                    });
+                }
             } catch (err) {
                 if (isMounted) {
                     toast.error(
@@ -64,7 +137,7 @@ const AdminWallets = () => {
         return () => {
             isMounted = false;
         };
-    }, [page, activeSearch, statusFilter, refreshTick]);
+    }, [page, activeSearch, statusFilter, refreshTick, currentAdminId]);
 
     const handleManualSync = () => {
         setLoading(true);
