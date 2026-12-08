@@ -25,6 +25,56 @@ const razorpayInstance = new Razorpay({
     key_secret: process.env.RAZORPAY_KEY_SECRET,
 });
 
+// Concurrent GET /my-requests aur GET /all calls par duplicate Razorpay API hits rokne ke liye
+const inFlightBespokeReconciliations = new Map();
+
+const UNPAID_QUOTE_STATUSES = new Set([
+    'PENDING',
+    'REVIEWING',
+    'ACCEPTED',
+    'AWAITING_ADVANCE',
+]);
+
+const escapeHtml = (value = '') =>
+    String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+const sanitizeSubject = (value = '') => String(value).replace(/[\r\n]+/g, ' ').trim();
+
+const safeUnlink = (filePath) => {
+    if (!filePath) return;
+    try {
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch {
+        // Temp file already removed or inaccessible
+    }
+};
+
+// Zero-leak wallet socket payload (kabhi pinHash ya OTP fields emit nahi honge)
+const formatSafeWalletSocketPayload = (wallet) => {
+    const balanceInPaise = Number(wallet?.balanceInPaise || 0);
+    const lifetimeCreditedInPaise = Number(wallet?.lifetimeCreditedInPaise || 0);
+    const lifetimeDebitedInPaise = Number(wallet?.lifetimeDebitedInPaise || 0);
+
+    return {
+        _id: wallet._id,
+        balanceInPaise,
+        balanceInRupees: Number((balanceInPaise / 100).toFixed(2)),
+        pinSet: Boolean(wallet.pinSet),
+        isFrozen: Boolean(wallet.isFrozen),
+        frozenReason: wallet.isFrozen ? wallet.frozenReason || '' : '',
+        isPinLocked: Boolean(wallet.pinLockedUntil && new Date(wallet.pinLockedUntil) > new Date()),
+        pinLockedUntil: wallet.pinLockedUntil || null,
+        lifetimeCreditedInRupees: Number((lifetimeCreditedInPaise / 100).toFixed(2)),
+        lifetimeDebitedInRupees: Number((lifetimeDebitedInPaise / 100).toFixed(2)),
+        updatedAt: wallet.updatedAt,
+    };
+};
+
 const dispatchEmailAsync = (mailOptions, label) => {
     sendEmail(mailOptions).catch((err) => {
         console.error(`❌ ${label} email failed:`, err.message);
@@ -40,7 +90,7 @@ const emitBespokePrivateUpdate = (io, requestDoc) => {
     }
 };
 
-// REUSABLE ATOMIC BESPOKE FINALIZER (Frontend Verify + Razorpay Webhook dono use karenge)
+// REUSABLE ATOMIC BESPOKE FINALIZER (Frontend Verify + Auto-Reconcile + Razorpay Webhook)
 export const finalizeBespokePayment = async ({
     customArtId = null,
     razorpayOrderId = null,
@@ -49,6 +99,13 @@ export const finalizeBespokePayment = async ({
     io = null,
     source = 'FRONTEND_VERIFY',
 }) => {
+    if (customArtId && !mongoose.Types.ObjectId.isValid(customArtId)) {
+        throw CustomErrorHandler.badRequest('Invalid custom art request ID.');
+    }
+    if (!customArtId && !razorpayOrderId) {
+        throw CustomErrorHandler.badRequest('Missing custom art reference identifier.');
+    }
+
     const query = customArtId ? { _id: customArtId } : { razorpayOrderId };
     const existing = await CustomArtRequest.findOne(query);
 
@@ -56,7 +113,8 @@ export const finalizeBespokePayment = async ({
         throw CustomErrorHandler.notFound('Custom art request not found!');
     }
 
-    if (existing.paymentStatus === 'COMPLETED' && existing.status === 'PAID') {
+    // Paid (chahe baad mein IN_MAKING/SHIPPED ho gaya ho) ya REFUNDED order dobara process nahi hoga
+    if (existing.paymentStatus === 'COMPLETED' || existing.paymentStatus === 'REFUNDED') {
         const populatedExisting = await CustomArtRequest.findById(existing._id).populate(
             'user',
             'full_name name email'
@@ -72,11 +130,11 @@ export const finalizeBespokePayment = async ({
         }
     }
 
-    // Atomic Claim Lock: Concurrent verify + webhook mein sirf EK update hoga
+    // Atomic Claim Lock: Concurrent verify + webhook + auto-reconcile mein sirf EK update hoga
     const updated = await CustomArtRequest.findOneAndUpdate(
         {
             _id: existing._id,
-            paymentStatus: { $ne: 'COMPLETED' },
+            paymentStatus: { $nin: ['COMPLETED', 'REFUNDED'] },
         },
         {
             $set: {
@@ -105,22 +163,33 @@ export const finalizeBespokePayment = async ({
     // PRIVATE SOCKET ROOMS ONLY
     emitBespokePrivateUpdate(io, updated);
 
-    // NON-BLOCKING EMAILS
+    const safeTheme = escapeHtml(updated.theme);
+    const safeShape = escapeHtml(updated.shape);
+    const safeDimensions = escapeHtml(updated.dimensions);
+    const safePaymentId = escapeHtml(razorpayPaymentId);
+    const shortId = updated._id.toString().slice(-6).toUpperCase();
+
+    // NON-BLOCKING EMAILS (HTML-escaped + Inbox-friendly transactional format)
     if (updated.user?.email) {
-        const customerName = updated.user.full_name || updated.user.name || 'Valued Client';
+        const safeCustomerName = escapeHtml(
+            updated.user.full_name || updated.user.name || 'Valued Client'
+        );
         dispatchEmailAsync(
             {
                 email: updated.user.email,
-                subject: `LuxeResin Art - Bespoke Order Confirmed! (#${updated._id.toString().slice(-6).toUpperCase()})`,
+                subject: sanitizeSubject(
+                    `LuxeResin Art Bespoke Receipt (#${shortId} - ${razorpayPaymentId})`
+                ),
                 message: `
                     <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 20px; border: 1px solid #D4AF37; border-radius: 10px;">
                         <h2 style="color: #D4AF37; text-align: center;">LuxeResin Art Bespoke</h2>
-                        <h3>100% Full Payment Verified ✨</h3>
-                        <p>Hi ${customerName},</p>
-                        <p>Your full payment of <strong>₹${fullAmount.toLocaleString('en-IN')}</strong> for <strong>${updated.theme} (${updated.shape})</strong> has been received.</p>
+                        <h3>Bespoke Payment Receipt</h3>
+                        <p>Hi ${safeCustomerName},</p>
+                        <p>Your full payment of <strong>₹${fullAmount.toLocaleString('en-IN')}</strong> for <strong>${safeTheme} (${safeShape})</strong> has been confirmed.</p>
                         <p><strong>Commission ID:</strong> ${updated._id}</p>
-                        <p><strong>Razorpay Payment ID:</strong> ${razorpayPaymentId}</p>
-                        <p style="font-size: 12px; color: #666; margin-top: 16px;">Our artisans will begin crafting your custom piece shortly. Track live progress in Your Vault.</p>
+                        <p><strong>Payment Reference:</strong> ${safePaymentId}</p>
+                        <hr style="border: 0; border-top: 1px solid #eee; margin: 18px 0;">
+                        <p style="font-size: 12px; color: #666;">Our team will begin crafting your custom piece shortly. You can track live progress in your account.</p>
                     </div>
                 `,
             },
@@ -130,20 +199,27 @@ export const finalizeBespokePayment = async ({
 
     const adminEmail = process.env.ADMIN_EMAIL || process.env.SMTP_MAIL;
     if (adminEmail) {
+        const safeShipName = escapeHtml(updated.shippingAddress?.fullName || '');
+        const safeShipPhone = escapeHtml(updated.shippingAddress?.phone || '');
+        const safeShipCity = escapeHtml(updated.shippingAddress?.city || '');
+        const safeShipPincode = escapeHtml(updated.shippingAddress?.pincode || '');
+
         dispatchEmailAsync(
             {
                 email: adminEmail,
-                subject: `NEW PAID BESPOKE ORDER - ₹${fullAmount} (${updated.theme})`,
+                subject: sanitizeSubject(
+                    `NEW PAID BESPOKE ORDER - Rs. ${fullAmount} (#${shortId})`
+                ),
                 message: `
                     <div style="font-family: Arial, sans-serif; padding: 20px; border: 2px dashed #D4AF37;">
-                        <h2 style="color: #333;">Bespoke Full Payment Received! 💎</h2>
-                        <p><strong>Verified Via:</strong> ${source}</p>
+                        <h2 style="color: #333;">Bespoke Full Payment Received</h2>
+                        <p><strong>Verified Via:</strong> ${escapeHtml(source)}</p>
                         <p><strong>Commission ID:</strong> ${updated._id}</p>
                         <p><strong>Full Amount Paid:</strong> ₹${fullAmount.toLocaleString('en-IN')}</p>
-                        <p><strong>Razorpay Payment ID:</strong> ${razorpayPaymentId}</p>
-                        <p><strong>Theme / Shape:</strong> ${updated.theme} (${updated.shape} - ${updated.dimensions})</p>
-                        <p><strong>Customer:</strong> ${updated.shippingAddress?.fullName} (${updated.shippingAddress?.phone})</p>
-                        <p><strong>City:</strong> ${updated.shippingAddress?.city} - ${updated.shippingAddress?.pincode}</p>
+                        <p><strong>Razorpay Payment ID:</strong> ${safePaymentId}</p>
+                        <p><strong>Theme / Shape:</strong> ${safeTheme} (${safeShape} - ${safeDimensions})</p>
+                        <p><strong>Customer:</strong> ${safeShipName} (${safeShipPhone})</p>
+                        <p><strong>City:</strong> ${safeShipCity} - ${safeShipPincode}</p>
                     </div>
                 `,
             },
@@ -154,9 +230,88 @@ export const finalizeBespokePayment = async ({
     return { alreadyProcessed: false, request: updated };
 };
 
+// LAYER 2 AUTO-RECONCILE: Tab-close / network-drop protection for Bespoke Razorpay Payments
+export const reconcilePendingBespokePayments = async ({ userId = null, io = null } = {}) => {
+    try {
+        if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) return;
+
+        const fortyEightHoursAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+
+        const filter = {
+            status: { $in: ['ACCEPTED', 'AWAITING_ADVANCE'] },
+            paymentStatus: { $nin: ['COMPLETED', 'REFUNDED'] },
+            razorpayOrderId: { $exists: true, $ne: null },
+            updatedAt: { $gte: fortyEightHoursAgo },
+        };
+
+        if (userId) {
+            filter.user = userId;
+        }
+
+        const pendingRequests = await CustomArtRequest.find(filter)
+            .select('_id user razorpayOrderId estimatedPrice updatedAt')
+            .sort({ updatedAt: -1 })
+            .limit(userId ? 5 : 10)
+            .lean();
+
+        if (!pendingRequests.length) return;
+
+        await Promise.allSettled(
+            pendingRequests.map((reqDoc) => {
+                const lockKey = reqDoc.razorpayOrderId;
+                if (inFlightBespokeReconciliations.has(lockKey)) {
+                    return inFlightBespokeReconciliations.get(lockKey);
+                }
+
+                const task = (async () => {
+                    try {
+                        const paymentsRes = await razorpayInstance.orders.fetchPayments(
+                            reqDoc.razorpayOrderId
+                        );
+                        const items = Array.isArray(paymentsRes?.items) ? paymentsRes.items : [];
+                        const capturedPayment = items.find(
+                            (p) =>
+                                p?.status === 'captured' &&
+                                (!p.currency || String(p.currency).toUpperCase() === 'INR') &&
+                                Number.isSafeInteger(Number(p.amount)) &&
+                                Number(p.amount) > 0
+                        );
+
+                        if (capturedPayment) {
+                            await finalizeBespokePayment({
+                                customArtId: reqDoc._id,
+                                razorpayOrderId: reqDoc.razorpayOrderId,
+                                razorpayPaymentId: capturedPayment.id,
+                                expectedAmountInPaise: Number(capturedPayment.amount),
+                                io,
+                                source: 'AUTO_RECONCILE',
+                            });
+                        }
+                    } catch (err) {
+                        console.error(
+                            `⚠️ Bespoke auto-reconcile skipped for ${reqDoc.razorpayOrderId}:`,
+                            err.message
+                        );
+                    } finally {
+                        inFlightBespokeReconciliations.delete(lockKey);
+                    }
+                })();
+
+                inFlightBespokeReconciliations.set(lockKey, task);
+                return task;
+            })
+        );
+    } catch (err) {
+        // Reconciliation error kabhi bhi GET /my-requests ya GET /all ko crash nahi karega
+        console.error('⚠️ Bespoke auto-reconcile batch error:', err.message);
+    }
+};
+
 const customArtController = {
     // 1. CUSTOMER REQUEST BHEJEGA (Uploads Photo)
     async submitRequest(req, res, next) {
+        let uploadedPublicId = null;
+
         try {
             if (!req.file) {
                 return next(CustomErrorHandler.badRequest('Please upload a reference image!'));
@@ -170,17 +325,19 @@ const customArtController = {
                 customText: Joi.string().trim().max(40).allow('').optional(),
             });
 
-            const { error, value } = submitSchema.validate(req.body);
+            const { error, value } = submitSchema.validate(req.body, { stripUnknown: true });
             if (error) {
-                if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+                safeUnlink(req.file?.path);
                 return next(error);
             }
 
             const cloudResult = await cloudinary.uploader.upload(req.file.path, {
                 folder: 'luxeresin_custom_requests',
+                resource_type: 'image',
             });
+            uploadedPublicId = cloudResult.public_id;
 
-            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            safeUnlink(req.file?.path);
 
             const newRequest = new CustomArtRequest({
                 user: req.user._id,
@@ -200,14 +357,22 @@ const customArtController = {
                 data: newRequest,
             });
         } catch (error) {
-            if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            safeUnlink(req.file?.path);
+            if (uploadedPublicId) {
+                cloudinary.uploader.destroy(uploadedPublicId).catch(() => {});
+            }
             return next(error);
         }
     },
 
-    // 2. CUSTOMER APNI REQUESTS DEKHEGA
+    // 2. CUSTOMER APNI REQUESTS DEKHEGA (With Tab-Close Auto-Reconcile)
     async getMyRequests(req, res, next) {
         try {
+            await reconcilePendingBespokePayments({
+                userId: req.user._id,
+                io: req.app.get('io'),
+            });
+
             const requests = await CustomArtRequest.find({ user: req.user._id }).sort({
                 createdAt: -1,
             });
@@ -221,6 +386,14 @@ const customArtController = {
     // 3. CREATE RAZORPAY ORDER (100% FULL PREPAID — ZERO-TRUST)
     async createRazorpayOrder(req, res, next) {
         try {
+            if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+                return next(CustomErrorHandler.badRequest('Invalid custom art request ID format.'));
+            }
+
+            if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
+                return next(CustomErrorHandler.serverError('Payment gateway is not configured.'));
+            }
+
             const { shippingAddress } = req.body;
 
             if (
@@ -247,9 +420,13 @@ const customArtController = {
                 return next(CustomErrorHandler.notFound('Custom art request not found!'));
             }
 
-            if (request.paymentStatus === 'COMPLETED' || request.status === 'PAID') {
+            if (
+                request.paymentStatus === 'COMPLETED' ||
+                request.paymentStatus === 'REFUNDED' ||
+                request.status === 'PAID'
+            ) {
                 return next(
-                    CustomErrorHandler.badRequest('Full payment is already completed for this commission.')
+                    CustomErrorHandler.badRequest('Payment is already settled for this commission.')
                 );
             }
 
@@ -259,7 +436,7 @@ const customArtController = {
 
             const fullAmount = Number(request.estimatedPrice);
             const amountInPaise = Math.round(fullAmount * 100);
-            if (!amountInPaise || amountInPaise < 100) {
+            if (!Number.isFinite(amountInPaise) || amountInPaise < 100) {
                 return next(CustomErrorHandler.badRequest('Invalid quotation amount for online payment.'));
             }
 
@@ -275,10 +452,10 @@ const customArtController = {
             });
 
             request.shippingAddress = {
-                fullName: shippingAddress.fullName.trim(),
+                fullName: String(shippingAddress.fullName).trim().slice(0, 120),
                 phone: String(shippingAddress.phone).trim(),
-                address: shippingAddress.address.trim(),
-                city: shippingAddress.city.trim(),
+                address: String(shippingAddress.address).trim().slice(0, 300),
+                city: String(shippingAddress.city).trim().slice(0, 100),
                 pincode: String(shippingAddress.pincode).trim(),
             };
             request.razorpayOrderId = razorpayOrder.id;
@@ -299,11 +476,31 @@ const customArtController = {
     // 4. VERIFY RAZORPAY PAYMENT (Timing-Safe HMAC + Order-ID Binding)
     async verifyRazorpayPayment(req, res, next) {
         try {
+            if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+                return next(CustomErrorHandler.badRequest('Invalid custom art request ID format.'));
+            }
+
+            const keySecret = process.env.RAZORPAY_KEY_SECRET;
+            if (!keySecret) {
+                return next(CustomErrorHandler.serverError('Payment gateway is not configured.'));
+            }
+
             const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
 
-            if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+            if (
+                typeof razorpay_order_id !== 'string' ||
+                typeof razorpay_payment_id !== 'string' ||
+                typeof razorpay_signature !== 'string' ||
+                !razorpay_order_id.trim() ||
+                !razorpay_payment_id.trim() ||
+                !razorpay_signature.trim()
+            ) {
                 return next(CustomErrorHandler.badRequest('Missing Razorpay verification parameters.'));
             }
+
+            const cleanOrderId = razorpay_order_id.trim();
+            const cleanPaymentId = razorpay_payment_id.trim();
+            const cleanSignature = razorpay_signature.trim().toLowerCase();
 
             const request = await CustomArtRequest.findOne({
                 _id: req.params.id,
@@ -314,7 +511,7 @@ const customArtController = {
                 return next(CustomErrorHandler.notFound('Custom art request not found!'));
             }
 
-            if (request.paymentStatus === 'COMPLETED' && request.status === 'PAID') {
+            if (request.paymentStatus === 'COMPLETED') {
                 return res.status(200).json({
                     success: true,
                     message: 'Payment already verified.',
@@ -322,20 +519,26 @@ const customArtController = {
                 });
             }
 
-            if (!request.razorpayOrderId || request.razorpayOrderId !== razorpay_order_id) {
+            if (request.paymentStatus === 'REFUNDED') {
+                return next(
+                    CustomErrorHandler.badRequest('Cannot verify payment for a refunded commission.')
+                );
+            }
+
+            if (!request.razorpayOrderId || request.razorpayOrderId !== cleanOrderId) {
                 return next(
                     CustomErrorHandler.badRequest('Razorpay Order ID mismatch! Verification rejected.')
                 );
             }
 
-            const body = `${razorpay_order_id}|${razorpay_payment_id}`;
+            const body = `${cleanOrderId}|${cleanPaymentId}`;
             const expectedSignature = crypto
-                .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
+                .createHmac('sha256', keySecret)
                 .update(body)
                 .digest('hex');
 
             const expectedBuf = Buffer.from(expectedSignature, 'utf8');
-            const receivedBuf = Buffer.from(String(razorpay_signature), 'utf8');
+            const receivedBuf = Buffer.from(cleanSignature, 'utf8');
             const isAuthentic =
                 expectedBuf.length === receivedBuf.length &&
                 crypto.timingSafeEqual(expectedBuf, receivedBuf);
@@ -346,8 +549,8 @@ const customArtController = {
 
             const result = await finalizeBespokePayment({
                 customArtId: request._id,
-                razorpayOrderId: razorpay_order_id,
-                razorpayPaymentId: razorpay_payment_id,
+                razorpayOrderId: cleanOrderId,
+                razorpayPaymentId: cleanPaymentId,
                 io: req.app.get('io'),
                 source: 'FRONTEND_VERIFY',
             });
@@ -366,6 +569,10 @@ const customArtController = {
 
     // 4B. PAY BESPOKE COMMISSION WITH LUXERESIN PAY (1-Tap 6-Digit PIN + ACID Atomic)
     async payWithWallet(req, res, next) {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            return next(CustomErrorHandler.badRequest('Invalid custom art request ID format.'));
+        }
+
         const schema = Joi.object({
             walletPin: Joi.string()
                 .pattern(/^[0-9]{6}$/)
@@ -375,13 +582,13 @@ const customArtController = {
                     'string.pattern.base': 'LuxeResin Pay PIN must be exactly 6 numeric digits.',
                 }),
             shippingAddress: Joi.object({
-                fullName: Joi.string().trim().required(),
+                fullName: Joi.string().trim().max(120).required(),
                 phone: Joi.string()
                     .pattern(/^[0-9]{10}$/)
                     .required()
                     .messages({ 'string.pattern.base': 'Phone number must be exactly 10 digits.' }),
-                address: Joi.string().trim().required(),
-                city: Joi.string().trim().required(),
+                address: Joi.string().trim().max(300).required(),
+                city: Joi.string().trim().max(100).required(),
                 pincode: Joi.string()
                     .pattern(/^[0-9]{6}$/)
                     .required()
@@ -389,7 +596,7 @@ const customArtController = {
             }).required(),
         });
 
-        const { error, value } = schema.validate(req.body);
+        const { error, value } = schema.validate(req.body, { stripUnknown: true });
         if (error) return next(error);
 
         try {
@@ -402,9 +609,13 @@ const customArtController = {
                 return next(CustomErrorHandler.notFound('Custom art request not found!'));
             }
 
-            if (preCheck.paymentStatus === 'COMPLETED' || preCheck.status === 'PAID') {
+            if (
+                preCheck.paymentStatus === 'COMPLETED' ||
+                preCheck.paymentStatus === 'REFUNDED' ||
+                preCheck.status === 'PAID'
+            ) {
                 return next(
-                    CustomErrorHandler.badRequest('Full payment is already completed for this commission.')
+                    CustomErrorHandler.badRequest('Payment is already settled for this commission.')
                 );
             }
 
@@ -425,7 +636,7 @@ const customArtController = {
                     const request = await CustomArtRequest.findOne({
                         _id: req.params.id,
                         user: req.user._id,
-                        paymentStatus: { $ne: 'COMPLETED' },
+                        paymentStatus: { $nin: ['COMPLETED', 'REFUNDED'] },
                         status: { $in: ['ACCEPTED', 'AWAITING_ADVANCE'] },
                     }).session(session);
 
@@ -437,7 +648,7 @@ const customArtController = {
 
                     fullAmount = Number(request.estimatedPrice) || 0;
                     const amountInPaise = Math.round(fullAmount * 100);
-                    if (!amountInPaise || amountInPaise < 100) {
+                    if (!Number.isFinite(amountInPaise) || amountInPaise < 100) {
                         throw CustomErrorHandler.badRequest('Invalid quotation amount for payment.');
                     }
 
@@ -484,34 +695,42 @@ const customArtController = {
                 'full_name name email'
             );
 
-            // PRIVATE SOCKET ROOMS ONLY
+            // PRIVATE SOCKET ROOMS ONLY (Zero-leak safe payload)
             const io = req.app.get('io');
             emitBespokePrivateUpdate(io, populatedRequest);
             if (io && updatedWallet) {
                 io.to(`user_${req.user._id.toString()}`).emit('wallet-balance-updated', {
-                    wallet: {
-                        balanceInPaise: updatedWallet.balanceInPaise,
-                        balanceInRupees: Number((updatedWallet.balanceInPaise / 100).toFixed(2)),
-                    },
+                    wallet: formatSafeWalletSocketPayload(updatedWallet),
                 });
             }
 
-            // NON-BLOCKING EMAILS
+            const safeTheme = escapeHtml(populatedRequest?.theme || '');
+            const safeShape = escapeHtml(populatedRequest?.shape || '');
+            const safeDimensions = escapeHtml(populatedRequest?.dimensions || '');
+            const safeWalletRef = escapeHtml(populatedRequest?.utrNumber || '');
+            const shortId = populatedRequest._id.toString().slice(-6).toUpperCase();
+
+            // NON-BLOCKING EMAILS (HTML-escaped + Inbox-friendly transactional format)
             if (populatedRequest?.user?.email) {
-                const customerName =
-                    populatedRequest.user.full_name || populatedRequest.user.name || 'Valued Client';
+                const safeCustomerName = escapeHtml(
+                    populatedRequest.user.full_name || populatedRequest.user.name || 'Valued Client'
+                );
                 dispatchEmailAsync(
                     {
                         email: populatedRequest.user.email,
-                        subject: `LuxeResin Art - Bespoke Order Confirmed via LuxeResin Pay! (#${populatedRequest._id.toString().slice(-6).toUpperCase()})`,
+                        subject: sanitizeSubject(
+                            `LuxeResin Art Bespoke Receipt (#${shortId} - ${populatedRequest.utrNumber})`
+                        ),
                         message: `
                             <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 20px; border: 1px solid #D4AF37; border-radius: 10px;">
                                 <h2 style="color: #D4AF37; text-align: center;">LuxeResin Art Bespoke</h2>
-                                <h3>100% Paid via LuxeResin Pay ⚡</h3>
-                                <p>Hi ${customerName},</p>
-                                <p>Your full payment of <strong>₹${fullAmount.toLocaleString('en-IN')}</strong> for <strong>${populatedRequest.theme} (${populatedRequest.shape})</strong> has been confirmed.</p>
+                                <h3>Bespoke Payment Receipt</h3>
+                                <p>Hi ${safeCustomerName},</p>
+                                <p>Your full payment of <strong>₹${fullAmount.toLocaleString('en-IN')}</strong> via LuxeResin Pay for <strong>${safeTheme} (${safeShape})</strong> has been confirmed.</p>
                                 <p><strong>Commission ID:</strong> ${populatedRequest._id}</p>
-                                <p><strong>Wallet Ref:</strong> ${populatedRequest.utrNumber}</p>
+                                <p><strong>Wallet Ref:</strong> ${safeWalletRef}</p>
+                                <hr style="border: 0; border-top: 1px solid #eee; margin: 18px 0;">
+                                <p style="font-size: 12px; color: #666;">Our team will begin crafting your custom piece shortly. You can track live progress in your account.</p>
                             </div>
                         `,
                     },
@@ -521,19 +740,26 @@ const customArtController = {
 
             const adminEmail = process.env.ADMIN_EMAIL || process.env.SMTP_MAIL;
             if (adminEmail) {
+                const safeShipName = escapeHtml(populatedRequest?.shippingAddress?.fullName || '');
+                const safeShipPhone = escapeHtml(populatedRequest?.shippingAddress?.phone || '');
+                const safeShipCity = escapeHtml(populatedRequest?.shippingAddress?.city || '');
+                const safeShipPincode = escapeHtml(populatedRequest?.shippingAddress?.pincode || '');
+
                 dispatchEmailAsync(
                     {
                         email: adminEmail,
-                        subject: `NEW PAID BESPOKE ORDER (LUXERESIN PAY) - ₹${fullAmount} (${populatedRequest.theme})`,
+                        subject: sanitizeSubject(
+                            `NEW PAID BESPOKE ORDER (LUXERESIN PAY) - Rs. ${fullAmount} (#${shortId})`
+                        ),
                         message: `
                             <div style="font-family: Arial, sans-serif; padding: 20px; border: 2px solid #D4AF37;">
-                                <h2 style="color: #333;">Bespoke Paid via LuxeResin Pay 💎</h2>
+                                <h2 style="color: #333;">Bespoke Paid via LuxeResin Pay</h2>
                                 <p><strong>Commission ID:</strong> ${populatedRequest._id}</p>
                                 <p><strong>Full Amount Paid:</strong> ₹${fullAmount.toLocaleString('en-IN')}</p>
-                                <p><strong>Wallet Ref:</strong> ${populatedRequest.utrNumber}</p>
-                                <p><strong>Theme / Shape:</strong> ${populatedRequest.theme} (${populatedRequest.shape} - ${populatedRequest.dimensions})</p>
-                                <p><strong>Customer:</strong> ${populatedRequest.shippingAddress?.fullName} (${populatedRequest.shippingAddress?.phone})</p>
-                                <p><strong>City:</strong> ${populatedRequest.shippingAddress?.city} - ${populatedRequest.shippingAddress?.pincode}</p>
+                                <p><strong>Wallet Ref:</strong> ${safeWalletRef}</p>
+                                <p><strong>Theme / Shape:</strong> ${safeTheme} (${safeShape} - ${safeDimensions})</p>
+                                <p><strong>Customer:</strong> ${safeShipName} (${safeShipPhone})</p>
+                                <p><strong>City:</strong> ${safeShipCity} - ${safeShipPincode}</p>
                             </div>
                         `,
                     },
@@ -552,9 +778,11 @@ const customArtController = {
         }
     },
 
-    // 5. ADMIN SAARI REQUESTS DEKHEGA
+    // 5. ADMIN SAARI REQUESTS DEKHEGA (With Tab-Close Auto-Reconcile)
     async getAllRequests(req, res, next) {
         try {
+            await reconcilePendingBespokePayments({ io: req.app.get('io') });
+
             const requests = await CustomArtRequest.find()
                 .populate('user', 'full_name email')
                 .sort({ createdAt: -1 });
@@ -567,6 +795,10 @@ const customArtController = {
 
     // 6. ADMIN STATUS AUR PRICE UPDATE KAREGA
     async updateRequest(req, res, next) {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            return next(CustomErrorHandler.badRequest('Invalid custom art request ID format.'));
+        }
+
         const updateSchema = Joi.object({
             status: Joi.string()
                 .valid(
@@ -587,7 +819,7 @@ const customArtController = {
             adminNotes: Joi.string().trim().max(1000).allow('').optional(),
         });
 
-        const { error, value } = updateSchema.validate(req.body);
+        const { error, value } = updateSchema.validate(req.body, { stripUnknown: true });
         if (error) return next(error);
 
         try {
@@ -596,13 +828,30 @@ const customArtController = {
                 return next(CustomErrorHandler.notFound('Custom art request not found!'));
             }
 
+            const isPaymentSettled =
+                existing.paymentStatus === 'COMPLETED' || existing.paymentStatus === 'REFUNDED';
+
+            // Settled bespoke order ko galti se unpaid quote states par roll back hone se rokein
+            if (isPaymentSettled && UNPAID_QUOTE_STATUSES.has(value.status)) {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        `Cannot move a settled bespoke order back to ${value.status}.`
+                    )
+                );
+            }
+
             const updatePayload = {
                 status: value.status,
                 adminNotes: value.adminNotes ?? existing.adminNotes,
             };
 
-            if (existing.paymentStatus !== 'COMPLETED' && value.estimatedPrice !== undefined) {
-                updatePayload.estimatedPrice = Number(value.estimatedPrice) || 0;
+            if (!isPaymentSettled && value.estimatedPrice !== undefined) {
+                const newPrice = Number(value.estimatedPrice) || 0;
+                updatePayload.estimatedPrice = newPrice;
+                // Price badalne par purana unpaid Razorpay order invalidate karein
+                if (newPrice !== Number(existing.estimatedPrice || 0)) {
+                    updatePayload.razorpayOrderId = null;
+                }
             }
 
             const request = await CustomArtRequest.findByIdAndUpdate(

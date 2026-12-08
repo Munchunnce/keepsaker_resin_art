@@ -1,5 +1,19 @@
 import mongoose from 'mongoose';
 
+const stripSensitiveWalletFields = (_doc, ret) => {
+    delete ret.pinHash;
+    delete ret.pinResetOtpHash;
+    delete ret.pinResetOtpExpiresAt;
+    delete ret.pinResetOtpAttempts;
+    delete ret.pinResetLastSentAt;
+    return ret;
+};
+
+const safeNonNegativeIntValidator = {
+    validator: (v) => Number.isSafeInteger(v) && v >= 0,
+    message: '{PATH} must be a non-negative safe integer in paise.'
+};
+
 const walletSchema = new mongoose.Schema(
     {
         user: {
@@ -7,18 +21,15 @@ const walletSchema = new mongoose.Schema(
             ref: 'User',
             required: true,
             unique: true,
-            index: true
+            immutable: true
         },
-        // 100% Integer Paise Storage (₹500 = 50000) -> Zero JS floating-point bugs
+        // 100% Safe Integer Paise Storage (₹500 = 50000) -> Zero JS floating-point bugs
         balanceInPaise: {
             type: Number,
             required: true,
             default: 0,
             min: 0,
-            validate: {
-                validator: Number.isInteger,
-                message: 'Wallet balance must be an integer in paise.'
-            }
+            validate: safeNonNegativeIntValidator
         },
         // 6-Digit Security PIN (bcrypt salt rounds: 12)
         pinHash: {
@@ -33,7 +44,8 @@ const walletSchema = new mongoose.Schema(
         failedPinAttempts: {
             type: Number,
             default: 0,
-            min: 0
+            min: 0,
+            validate: safeNonNegativeIntValidator
         },
         pinLockedUntil: {
             type: Date,
@@ -53,6 +65,7 @@ const walletSchema = new mongoose.Schema(
         pinResetOtpAttempts: {
             type: Number,
             default: 0,
+            min: 0,
             select: false
         },
         pinResetLastSentAt: {
@@ -68,22 +81,33 @@ const walletSchema = new mongoose.Schema(
         frozenReason: {
             type: String,
             trim: true,
+            maxLength: 200,
             default: ''
         },
         // Audit Aggregates
         lifetimeCreditedInPaise: {
             type: Number,
             default: 0,
-            min: 0
+            min: 0,
+            validate: safeNonNegativeIntValidator
         },
         lifetimeDebitedInPaise: {
             type: Number,
             default: 0,
-            min: 0
+            min: 0,
+            validate: safeNonNegativeIntValidator
         }
     },
-    { timestamps: true }
+    {
+        timestamps: true,
+        toJSON: { transform: stripSensitiveWalletFields },
+        toObject: { transform: stripSensitiveWalletFields }
+    }
 );
+
+// Fast Admin Vault Control listing & filtering (status + balance sort)
+walletSchema.index({ isFrozen: 1, balanceInPaise: -1, updatedAt: -1 });
+walletSchema.index({ balanceInPaise: -1, updatedAt: -1 });
 
 const Wallet = mongoose.model('Wallet', walletSchema, 'wallets');
 export default Wallet;

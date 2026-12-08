@@ -10,6 +10,19 @@ const razorpayInstance = new Razorpay({
     key_secret: process.env.RAZORPAY_KEY_SECRET,
 });
 
+// Concurrent GET /cart + GET /my-orders calls par duplicate Razorpay API hits rokne ke liye
+const inFlightReconciliations = new Map();
+
+const escapeHtml = (value = '') =>
+    String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+const sanitizeSubject = (value = '') => String(value).replace(/[\r\n]+/g, ' ').trim();
+
 // Helper: Fire-and-forget email (HTTP response ko kabhi block nahi karega)
 const dispatchEmailAsync = (mailOptions, label) => {
     sendEmail(mailOptions).catch((err) => {
@@ -17,7 +30,7 @@ const dispatchEmailAsync = (mailOptions, label) => {
     });
 };
 
-// REUSABLE ATOMIC FINALIZER (Frontend Verify + Razorpay Webhook dono isse call karenge)
+// REUSABLE ATOMIC FINALIZER (Frontend Verify + Razorpay Webhook + Auto-Reconcile)
 export const finalizeStandardOrderPayment = async ({
     orderId = null,
     razorpayOrderId = null,
@@ -26,6 +39,13 @@ export const finalizeStandardOrderPayment = async ({
     io = null,
     source = 'FRONTEND_VERIFY',
 }) => {
+    if (orderId && !mongoose.Types.ObjectId.isValid(orderId)) {
+        throw CustomErrorHandler.badRequest('Invalid order ID format.');
+    }
+    if (!orderId && !razorpayOrderId) {
+        throw CustomErrorHandler.badRequest('Missing order reference identifier.');
+    }
+
     const query = orderId
         ? { _id: orderId }
         : { $or: [{ razorpayOrderId }, { utrNumber: razorpayOrderId }] };
@@ -35,7 +55,7 @@ export const finalizeStandardOrderPayment = async ({
         throw CustomErrorHandler.notFound('Order not found!');
     }
 
-    if (preCheck.paymentStatus === 'COMPLETED') {
+    if (preCheck.paymentStatus === 'COMPLETED' || preCheck.paymentStatus === 'REFUNDED') {
         const existingPopulated = await Order.findById(preCheck._id).populate(
             'user',
             'full_name name email'
@@ -56,11 +76,11 @@ export const finalizeStandardOrderPayment = async ({
 
     try {
         await session.withTransaction(async () => {
-            // Atomic Claim Lock: Concurrent verify + webhook mein sirf EK commit karega
+            // Atomic Claim Lock: Concurrent verify + webhook + auto-reconcile mein sirf EK commit karega
             const updatedOrder = await Order.findOneAndUpdate(
                 {
                     _id: preCheck._id,
-                    paymentStatus: { $ne: 'COMPLETED' },
+                    paymentStatus: { $nin: ['COMPLETED', 'REFUNDED'] },
                 },
                 {
                     $set: {
@@ -116,24 +136,29 @@ export const finalizeStandardOrderPayment = async ({
         }
     }
 
+    const safePaymentId = escapeHtml(razorpayPaymentId);
+
     // NON-BLOCKING EMAIL 1: Customer Order Confirmation
     if (populatedOrder?.user?.email) {
-        const customerName =
-            populatedOrder.user.full_name || populatedOrder.user.name || 'Customer';
+        const safeCustomerName = escapeHtml(
+            populatedOrder.user.full_name || populatedOrder.user.name || 'Customer'
+        );
         dispatchEmailAsync(
             {
                 email: populatedOrder.user.email,
-                subject: `LuxeResin Art - Order Confirmed! (ID: ${populatedOrder._id})`,
+                subject: sanitizeSubject(
+                    `LuxeResin Art Order Confirmed (#${populatedOrder._id.toString().slice(-6).toUpperCase()})`
+                ),
                 message: `
                     <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 20px; border: 1px solid #D4AF37; border-radius: 10px;">
                         <h2 style="color: #D4AF37; text-align: center;">LuxeResin Art</h2>
-                        <h3>Order Confirmation 🚀</h3>
-                        <p>Hi ${customerName},</p>
-                        <p>Thank you for your premium purchase! Your payment of <strong>₹${populatedOrder.finalTotal}</strong> was successful.</p>
+                        <h3>Order Confirmation</h3>
+                        <p>Hi ${safeCustomerName},</p>
+                        <p>Thank you for your purchase. Your payment of <strong>₹${Number(populatedOrder.finalTotal).toLocaleString('en-IN')}</strong> was successful.</p>
                         <p><strong>Order ID:</strong> ${populatedOrder._id}</p>
-                        <p><strong>Transaction ID:</strong> ${razorpayPaymentId}</p>
+                        <p><strong>Transaction ID:</strong> ${safePaymentId}</p>
                         <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;">
-                        <p style="font-size: 12px; color: #777;">We are preparing your masterpiece. You will receive another update once it is shipped.</p>
+                        <p style="font-size: 12px; color: #777;">We are preparing your order. You will receive another update once it is shipped.</p>
                     </div>
                 `,
             },
@@ -144,20 +169,27 @@ export const finalizeStandardOrderPayment = async ({
     // NON-BLOCKING EMAIL 2: Admin Notification
     const adminEmail = process.env.ADMIN_EMAIL || process.env.SMTP_MAIL;
     if (adminEmail && populatedOrder) {
+        const safeName = escapeHtml(populatedOrder.shippingAddress?.fullName || '');
+        const safePhone = escapeHtml(populatedOrder.shippingAddress?.phone || '');
+        const safeCity = escapeHtml(populatedOrder.shippingAddress?.city || '');
+        const safeState = escapeHtml(populatedOrder.shippingAddress?.state || '');
+
         dispatchEmailAsync(
             {
                 email: adminEmail,
-                subject: `NEW PAID ORDER - ₹${populatedOrder.finalTotal} from ${populatedOrder.shippingAddress.city}`,
+                subject: sanitizeSubject(
+                    `NEW PAID ORDER - Rs. ${populatedOrder.finalTotal} from ${populatedOrder.shippingAddress?.city || 'Customer'}`
+                ),
                 message: `
                     <div style="font-family: Arial, sans-serif; padding: 20px; border: 2px dashed #333;">
-                        <h2 style="color: #333;">New Online Order Paid! 🚨</h2>
-                        <p><strong>Verified Via:</strong> ${source}</p>
+                        <h2 style="color: #333;">New Online Order Paid</h2>
+                        <p><strong>Verified Via:</strong> ${escapeHtml(source)}</p>
                         <p><strong>Order ID:</strong> ${populatedOrder._id}</p>
-                        <p><strong>Order Value:</strong> ₹${populatedOrder.finalTotal}</p>
-                        <p><strong>Transaction ID:</strong> ${razorpayPaymentId}</p>
-                        <p><strong>Customer Name:</strong> ${populatedOrder.shippingAddress.fullName}</p>
-                        <p><strong>Customer Phone:</strong> ${populatedOrder.shippingAddress.phone}</p>
-                        <p><strong>Shipping City:</strong> ${populatedOrder.shippingAddress.city}, ${populatedOrder.shippingAddress.state}</p>
+                        <p><strong>Order Value:</strong> ₹${Number(populatedOrder.finalTotal).toLocaleString('en-IN')}</p>
+                        <p><strong>Transaction ID:</strong> ${safePaymentId}</p>
+                        <p><strong>Customer Name:</strong> ${safeName}</p>
+                        <p><strong>Customer Phone:</strong> ${safePhone}</p>
+                        <p><strong>Shipping City:</strong> ${safeCity}, ${safeState}</p>
                     </div>
                 `,
             },
@@ -168,13 +200,114 @@ export const finalizeStandardOrderPayment = async ({
     return { alreadyProcessed: false, order: populatedOrder };
 };
 
+// LAYER 2 AUTO-RECONCILE: Tab-close / network-drop protection for Standard Online Orders
+export const reconcilePendingOnlineOrders = async ({ userId = null, io = null } = {}) => {
+    try {
+        if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) return;
+
+        const fortyEightHoursAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+        const thirtyMinutesAgo = new Date(Date.now() - 30 * 60 * 1000);
+
+        const filter = {
+            paymentMethod: 'ONLINE',
+            paymentStatus: 'PENDING',
+            orderStatus: { $ne: 'CANCELLED' },
+            razorpayOrderId: { $exists: true, $ne: null },
+            createdAt: { $gte: fortyEightHoursAgo },
+        };
+
+        if (userId) {
+            filter.user = userId;
+        }
+
+        const pendingOrders = await Order.find(filter)
+            .select('_id user razorpayOrderId finalTotal createdAt')
+            .sort({ createdAt: -1 })
+            .limit(userId ? 5 : 10)
+            .lean();
+
+        if (!pendingOrders.length) return;
+
+        await Promise.allSettled(
+            pendingOrders.map((order) => {
+                const lockKey = order.razorpayOrderId;
+                if (inFlightReconciliations.has(lockKey)) {
+                    return inFlightReconciliations.get(lockKey);
+                }
+
+                const task = (async () => {
+                    try {
+                        const paymentsRes = await razorpayInstance.orders.fetchPayments(
+                            order.razorpayOrderId
+                        );
+                        const items = Array.isArray(paymentsRes?.items) ? paymentsRes.items : [];
+                        const capturedPayment = items.find(
+                            (p) =>
+                                p?.status === 'captured' &&
+                                (!p.currency || String(p.currency).toUpperCase() === 'INR') &&
+                                Number.isSafeInteger(Number(p.amount)) &&
+                                Number(p.amount) > 0
+                        );
+
+                        if (capturedPayment) {
+                            await finalizeStandardOrderPayment({
+                                orderId: order._id,
+                                razorpayOrderId: order.razorpayOrderId,
+                                razorpayPaymentId: capturedPayment.id,
+                                expectedAmountInPaise: Number(capturedPayment.amount),
+                                io,
+                                source: 'AUTO_RECONCILE',
+                            });
+                            return;
+                        }
+
+                        // 30 min se purane abandoned/unpaid online orders ko clean karein
+                        const hasPendingAuth = items.some((p) =>
+                            ['created', 'authorized'].includes(p?.status)
+                        );
+                        if (!hasPendingAuth && new Date(order.createdAt) < thirtyMinutesAgo) {
+                            await Order.updateOne(
+                                { _id: order._id, paymentStatus: 'PENDING' },
+                                {
+                                    $set: {
+                                        paymentStatus: 'FAILED',
+                                        orderStatus: 'CANCELLED',
+                                        cancelledAt: new Date(),
+                                    },
+                                }
+                            );
+                        }
+                    } catch (err) {
+                        console.error(
+                            `⚠️ Order auto-reconcile skipped for ${order.razorpayOrderId}:`,
+                            err.message
+                        );
+                    } finally {
+                        inFlightReconciliations.delete(lockKey);
+                    }
+                })();
+
+                inFlightReconciliations.set(lockKey, task);
+                return task;
+            })
+        );
+    } catch (err) {
+        // Reconciliation error kabhi bhi GET /cart ya GET /orders ko crash nahi karega
+        console.error('⚠️ Order auto-reconcile batch error:', err.message);
+    }
+};
+
 const paymentController = {
     // 1. GENERATE RAZORPAY ORDER
     async createRazorpayOrder(req, res, next) {
         try {
+            if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
+                return next(CustomErrorHandler.serverError('Payment gateway is not configured.'));
+            }
+
             const { orderId } = req.body;
-            if (!orderId) {
-                return next(CustomErrorHandler.badRequest('Order ID is required.'));
+            if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+                return next(CustomErrorHandler.badRequest('Valid Order ID is required.'));
             }
 
             const order = await Order.findById(orderId);
@@ -196,7 +329,7 @@ const paymentController = {
             }
 
             const amountInPaise = Math.round(Number(order.finalTotal) * 100);
-            if (!amountInPaise || amountInPaise < 100) {
+            if (!Number.isFinite(amountInPaise) || amountInPaise < 100) {
                 return next(
                     CustomErrorHandler.badRequest('Invalid order amount for online payment.')
                 );
@@ -228,13 +361,31 @@ const paymentController = {
     // 2. VERIFY PAYMENT SIGNATURE (Hardened Zero-Trust Check)
     async verifyPayment(req, res, next) {
         try {
+            const keySecret = process.env.RAZORPAY_KEY_SECRET;
+            if (!keySecret) {
+                return next(CustomErrorHandler.serverError('Payment gateway is not configured.'));
+            }
+
             const { razorpay_order_id, razorpay_payment_id, razorpay_signature, orderId } = req.body;
 
-            if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature || !orderId) {
+            if (
+                typeof razorpay_order_id !== 'string' ||
+                typeof razorpay_payment_id !== 'string' ||
+                typeof razorpay_signature !== 'string' ||
+                !razorpay_order_id.trim() ||
+                !razorpay_payment_id.trim() ||
+                !razorpay_signature.trim() ||
+                !orderId ||
+                !mongoose.Types.ObjectId.isValid(orderId)
+            ) {
                 return next(
-                    CustomErrorHandler.badRequest('Missing Razorpay verification parameters.')
+                    CustomErrorHandler.badRequest('Missing or invalid Razorpay verification parameters.')
                 );
             }
+
+            const cleanOrderId = razorpay_order_id.trim();
+            const cleanPaymentId = razorpay_payment_id.trim();
+            const cleanSignature = razorpay_signature.trim().toLowerCase();
 
             const order = await Order.findById(orderId);
             if (!order) {
@@ -259,21 +410,21 @@ const paymentController = {
 
             // SECURITY 3: Order-ID Binding Check (Dedicated field + legacy fallback)
             const expectedOrderId = order.razorpayOrderId || order.utrNumber;
-            if (!expectedOrderId || expectedOrderId !== razorpay_order_id) {
+            if (!expectedOrderId || expectedOrderId !== cleanOrderId) {
                 return next(
                     CustomErrorHandler.badRequest('Razorpay Order ID mismatch! Verification rejected.')
                 );
             }
 
             // SECURITY 4: Timing-Safe HMAC Signature Check
-            const body = `${razorpay_order_id}|${razorpay_payment_id}`;
+            const body = `${cleanOrderId}|${cleanPaymentId}`;
             const expectedSignature = crypto
-                .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
+                .createHmac('sha256', keySecret)
                 .update(body)
                 .digest('hex');
 
             const expectedBuf = Buffer.from(expectedSignature, 'utf8');
-            const receivedBuf = Buffer.from(String(razorpay_signature), 'utf8');
+            const receivedBuf = Buffer.from(cleanSignature, 'utf8');
             const isAuthentic =
                 expectedBuf.length === receivedBuf.length &&
                 crypto.timingSafeEqual(expectedBuf, receivedBuf);
@@ -286,8 +437,8 @@ const paymentController = {
 
             const result = await finalizeStandardOrderPayment({
                 orderId: order._id,
-                razorpayOrderId: razorpay_order_id,
-                razorpayPaymentId: razorpay_payment_id,
+                razorpayOrderId: cleanOrderId,
+                razorpayPaymentId: cleanPaymentId,
                 io: req.app.get('io'),
                 source: 'FRONTEND_VERIFY',
             });

@@ -2,6 +2,7 @@ import express from 'express';
 import http from 'http';
 import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import { APP_PORT } from './config/index.js';
 import connectDatabase from './config/database.js';
 import routes from './routes/index.js';
@@ -19,20 +20,27 @@ const app = express();
 // Reverse Proxy Trust (Render / Railway / Nginx par rate-limiter & req.ip ke liye mandatory)
 app.set('trust proxy', 1);
 
-// Dynamic Allowed Origins (Local + Live Frontend URL)
+// Dynamic Allowed Origins (Trailing slash safe: Local + Live Frontend URL)
 const allowedOrigins = [
     'http://localhost:3000',
     'http://localhost:5173',
     process.env.CLIENT_URL
-].filter(Boolean);
+]
+    .filter(Boolean)
+    .map((url) => url.replace(/\/$/, ''));
 
-// Lightweight Cookie Parser for Socket.IO Handshake (Zero extra dependency)
+// Crash-Safe Cookie Parser for Socket.IO Handshake (Zero extra dependency)
 const parseCookies = (cookieHeader = '') => {
     const cookies = {};
     cookieHeader.split(';').forEach((part) => {
         const [rawKey, ...rawVal] = part.trim().split('=');
         if (!rawKey) return;
-        cookies[rawKey] = decodeURIComponent(rawVal.join('='));
+        const joined = rawVal.join('=');
+        try {
+            cookies[rawKey] = decodeURIComponent(joined);
+        } catch {
+            cookies[rawKey] = joined;
+        }
     });
     return cookies;
 };
@@ -106,6 +114,14 @@ app.use(
     })
 );
 
+// Morgan hamesha webhook route se UPAR rakhein taaki Razorpay webhook hits bhi log hon
+app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
+
+// Production Health Check Endpoint
+app.get('/health', (_req, res) => {
+    res.status(200).json({ status: 'ok', uptime: Math.floor(process.uptime()) });
+});
+
 // Razorpay Webhook MUST stay BEFORE express.json() for raw HMAC signature verification
 app.post(
     '/api/v1/auth/wallet/webhook/razorpay',
@@ -116,8 +132,6 @@ app.post(
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(cookieParser());
-
-app.use(morgan('dev'));
 
 // ==========================================
 // 2. ROUTES
@@ -130,7 +144,7 @@ app.use('/api/v1/auth', routes);
 app.use(errorHandler);
 
 // ==========================================
-// 4. SERVER STARTUP LOGIC
+// 4. SERVER STARTUP & GRACEFUL SHUTDOWN
 // ==========================================
 const startServer = async () => {
     try {
@@ -145,5 +159,22 @@ const startServer = async () => {
         process.exitCode = 1;
     }
 };
+
+const gracefulShutdown = (signal) => {
+    console.log(`🛑 ${signal} received. Closing server gracefully...`);
+    server.close(async () => {
+        try {
+            await mongoose.connection.close();
+            console.log('✅ HTTP server and MongoDB connection closed.');
+            process.exit(0);
+        } catch (err) {
+            console.error('❌ Error during shutdown:', err.message);
+            process.exit(1);
+        }
+    });
+};
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 startServer();

@@ -3,6 +3,7 @@ import Joi from 'joi';
 import { Order, Cart, Product, Coupon } from '../../models/index.js';
 import walletService from '../../services/walletService.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
+import { reconcilePendingOnlineOrders } from '../payment/paymentController.js';
 import sendEmail from '../../utils/sendEmail.js';
 
 // Allowed Order State-Machine Transitions (Admin panel accidental rollback guard)
@@ -12,6 +13,37 @@ const ALLOWED_STATUS_TRANSITIONS = {
     SHIPPED: ['SHIPPED', 'DELIVERED'],
     DELIVERED: ['DELIVERED'],
     CANCELLED: ['CANCELLED'],
+};
+
+const escapeHtml = (value = '') =>
+    String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+const sanitizeSubject = (value = '') => String(value).replace(/[\r\n]+/g, ' ').trim();
+
+// Zero-leak wallet socket payload (kabhi pinHash ya OTP fields emit nahi honge)
+const formatSafeWalletSocketPayload = (wallet) => {
+    const balanceInPaise = Number(wallet?.balanceInPaise || 0);
+    const lifetimeCreditedInPaise = Number(wallet?.lifetimeCreditedInPaise || 0);
+    const lifetimeDebitedInPaise = Number(wallet?.lifetimeDebitedInPaise || 0);
+
+    return {
+        _id: wallet._id,
+        balanceInPaise,
+        balanceInRupees: Number((balanceInPaise / 100).toFixed(2)),
+        pinSet: Boolean(wallet.pinSet),
+        isFrozen: Boolean(wallet.isFrozen),
+        frozenReason: wallet.isFrozen ? wallet.frozenReason || '' : '',
+        isPinLocked: Boolean(wallet.pinLockedUntil && new Date(wallet.pinLockedUntil) > new Date()),
+        pinLockedUntil: wallet.pinLockedUntil || null,
+        lifetimeCreditedInRupees: Number((lifetimeCreditedInPaise / 100).toFixed(2)),
+        lifetimeDebitedInRupees: Number((lifetimeDebitedInPaise / 100).toFixed(2)),
+        updatedAt: wallet.updatedAt,
+    };
 };
 
 const dispatchEmailAsync = (mailOptions, label) => {
@@ -34,7 +66,7 @@ const orderController = {
         // 1. Strict Validation (COD, ONLINE & LUXERESIN_PAY)
         const checkoutSchema = Joi.object({
             shippingAddress: Joi.object({
-                fullName: Joi.string().trim().required(),
+                fullName: Joi.string().trim().max(120).required(),
                 phone: Joi.string()
                     .regex(/^[0-9]{10}$/)
                     .required()
@@ -42,13 +74,13 @@ const orderController = {
                 pincode: Joi.string()
                     .regex(/^[0-9]{6}$/)
                     .required(),
-                streetAddress: Joi.string().trim().required(),
-                city: Joi.string().trim().required(),
-                state: Joi.string().trim().required(),
+                streetAddress: Joi.string().trim().max(300).required(),
+                city: Joi.string().trim().max(100).required(),
+                state: Joi.string().trim().max(100).required(),
             }).required(),
             paymentMethod: Joi.string().valid('COD', 'ONLINE', 'LUXERESIN_PAY').required(),
             couponCode: Joi.string().trim().uppercase().allow(null, '').optional(),
-            utrNumber: Joi.string().trim().allow(null, '').optional(),
+            utrNumber: Joi.string().trim().max(100).allow(null, '').optional(),
             walletPin: Joi.when('paymentMethod', {
                 is: 'LUXERESIN_PAY',
                 then: Joi.string()
@@ -71,9 +103,16 @@ const orderController = {
             // BRANCH A: LUXERESIN PAY (ACID ATOMIC 1-TAP WALLET CHECKOUT)
             // ==========================================================
             if (value.paymentMethod === 'LUXERESIN_PAY') {
+                const rawHeaderKey =
+                    typeof req.headers['x-idempotency-key'] === 'string'
+                        ? req.headers['x-idempotency-key'].trim()
+                        : '';
+                const validHeaderKey =
+                    rawHeaderKey.length >= 8 && rawHeaderKey.length <= 100 ? rawHeaderKey : '';
+
                 const idempotencyKey =
                     value.idempotencyKey ||
-                    req.headers['x-idempotency-key'] ||
+                    validHeaderKey ||
                     `lrpay_order_${req.user._id}_${Date.now()}`;
 
                 const existingOrder = await Order.findOne({
@@ -150,7 +189,7 @@ const orderController = {
                             }
 
                             const unitPrice = itemBasePrice + extraSizePrice + extraAddonsPrice;
-                            const qty = Math.max(1, Number(item.quantity) || 1);
+                            const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
                             const itemFinalPrice = unitPrice * qty;
                             itemsTotal += itemFinalPrice;
 
@@ -200,11 +239,14 @@ const orderController = {
                             }
 
                             if (coupon.discountType === 'FLAT') {
-                                discountAmount = Math.min(coupon.discountValue, itemsTotal);
+                                discountAmount = Math.max(0, Math.min(coupon.discountValue, itemsTotal));
                             } else if (coupon.discountType === 'PERCENTAGE') {
-                                discountAmount = Math.min(
-                                    Math.round((itemsTotal * coupon.discountValue) / 100),
-                                    itemsTotal
+                                discountAmount = Math.max(
+                                    0,
+                                    Math.min(
+                                        Math.round((itemsTotal * coupon.discountValue) / 100),
+                                        itemsTotal
+                                    )
                                 );
                             }
 
@@ -223,12 +265,13 @@ const orderController = {
 
                         const newOrderId = new mongoose.Types.ObjectId();
 
+                        // User-scoped debit idempotency key (zero cross-user collision risk)
                         const debitResult = await walletService.debitWallet({
                             userId: req.user._id,
                             amountInPaise,
                             pin: value.walletPin,
                             category: 'ORDER_PAYMENT',
-                            idempotencyKey: `debit_${idempotencyKey}`,
+                            idempotencyKey: `debit_${req.user._id.toString()}_${idempotencyKey}`,
                             referenceOrderId: newOrderId,
                             referenceModel: 'Order',
                             description: `Order #${newOrderId.toString().slice(-6).toUpperCase()} paid via LuxeResin Pay`,
@@ -277,29 +320,33 @@ const orderController = {
                     io.to('admins_room').emit('new-order-placed', savedOrder);
                     if (updatedWallet) {
                         io.to(`user_${req.user._id.toString()}`).emit('wallet-balance-updated', {
-                            wallet: {
-                                balanceInPaise: updatedWallet.balanceInPaise,
-                                balanceInRupees: Number((updatedWallet.balanceInPaise / 100).toFixed(2)),
-                            },
+                            wallet: formatSafeWalletSocketPayload(updatedWallet),
                         });
                     }
                 }
 
-                // NON-BLOCKING ADMIN EMAIL
+                // NON-BLOCKING ADMIN EMAIL (HTML-escaped)
                 const adminEmail = process.env.ADMIN_EMAIL || process.env.SMTP_MAIL;
                 if (adminEmail) {
+                    const safeCity = escapeHtml(savedOrder.shippingAddress.city);
+                    const safeState = escapeHtml(savedOrder.shippingAddress.state);
+                    const safeName = escapeHtml(savedOrder.shippingAddress.fullName);
+                    const safePhone = escapeHtml(savedOrder.shippingAddress.phone);
+
                     dispatchEmailAsync(
                         {
                             email: adminEmail,
-                            subject: `NEW LUXERESIN PAY ORDER - ₹${savedOrder.finalTotal} from ${savedOrder.shippingAddress.city}`,
+                            subject: sanitizeSubject(
+                                `NEW LUXERESIN PAY ORDER - ₹${savedOrder.finalTotal} from ${savedOrder.shippingAddress.city}`
+                            ),
                             message: `
                                 <div style="font-family: Arial, sans-serif; padding: 20px; border: 2px solid #D4AF37;">
                                     <h2 style="color: #D4AF37;">New Prepaid Order via LuxeResin Pay ⚡</h2>
                                     <p><strong>Order ID:</strong> ${savedOrder._id}</p>
                                     <p><strong>Amount Paid:</strong> ₹${savedOrder.finalTotal.toLocaleString('en-IN')} (100% Prepaid)</p>
-                                    <p><strong>Wallet Ref:</strong> ${savedOrder.utrNumber}</p>
-                                    <p><strong>Customer:</strong> ${savedOrder.shippingAddress.fullName} (${savedOrder.shippingAddress.phone})</p>
-                                    <p><strong>Location:</strong> ${savedOrder.shippingAddress.city}, ${savedOrder.shippingAddress.state}</p>
+                                    <p><strong>Wallet Ref:</strong> ${escapeHtml(savedOrder.utrNumber)}</p>
+                                    <p><strong>Customer:</strong> ${safeName} (${safePhone})</p>
+                                    <p><strong>Location:</strong> ${safeCity}, ${safeState}</p>
                                 </div>
                             `,
                         },
@@ -375,7 +422,7 @@ const orderController = {
                 }
 
                 const unitPrice = itemBasePrice + extraSizePrice + extraAddonsPrice;
-                const qty = Math.max(1, Number(item.quantity) || 1);
+                const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
                 const itemFinalPrice = unitPrice * qty;
                 itemsTotal += itemFinalPrice;
 
@@ -394,21 +441,13 @@ const orderController = {
 
             let discountAmount = 0;
             let validCoupon = null;
+            let codCouponClaimed = false;
 
             if (value.couponCode) {
                 const coupon = await Coupon.findOne({ code: value.couponCode });
 
                 if (!coupon || !coupon.isActive || new Date(coupon.expiryDate) < new Date()) {
                     return next(CustomErrorHandler.badRequest('Applied coupon is invalid or expired.'));
-                }
-
-                const alreadyUsed = coupon.usedBy?.some(
-                    (userId) => userId.toString() === req.user._id.toString()
-                );
-                if (alreadyUsed) {
-                    return next(
-                        CustomErrorHandler.badRequest('You have already used this coupon code once!')
-                    );
                 }
 
                 if (itemsTotal < coupon.minCartValue) {
@@ -419,12 +458,39 @@ const orderController = {
                     );
                 }
 
+                if (value.paymentMethod === 'COD') {
+                    // Atomic claim taaki concurrent COD clicks par 1-time coupon 2 baar use na ho
+                    const claimedCoupon = await Coupon.findOneAndUpdate(
+                        { _id: coupon._id, usedBy: { $ne: req.user._id } },
+                        { $addToSet: { usedBy: req.user._id } },
+                        { returnDocument: 'after' }
+                    );
+                    if (!claimedCoupon) {
+                        return next(
+                            CustomErrorHandler.badRequest('You have already used this coupon code once!')
+                        );
+                    }
+                    codCouponClaimed = true;
+                } else {
+                    const alreadyUsed = coupon.usedBy?.some(
+                        (userId) => userId.toString() === req.user._id.toString()
+                    );
+                    if (alreadyUsed) {
+                        return next(
+                            CustomErrorHandler.badRequest('You have already used this coupon code once!')
+                        );
+                    }
+                }
+
                 if (coupon.discountType === 'FLAT') {
-                    discountAmount = Math.min(coupon.discountValue, itemsTotal);
+                    discountAmount = Math.max(0, Math.min(coupon.discountValue, itemsTotal));
                 } else if (coupon.discountType === 'PERCENTAGE') {
-                    discountAmount = Math.min(
-                        Math.round((itemsTotal * coupon.discountValue) / 100),
-                        itemsTotal
+                    discountAmount = Math.max(
+                        0,
+                        Math.min(
+                            Math.round((itemsTotal * coupon.discountValue) / 100),
+                            itemsTotal
+                        )
                     );
                 }
 
@@ -451,16 +517,20 @@ const orderController = {
                 utrNumber: value.utrNumber || null,
             });
 
-            const savedOrder = await newOrder.save();
-
-            if (value.paymentMethod === 'COD') {
-                if (validCoupon) {
+            let savedOrder;
+            try {
+                savedOrder = await newOrder.save();
+            } catch (saveErr) {
+                if (codCouponClaimed && validCoupon) {
                     await Coupon.updateOne(
                         { _id: validCoupon._id },
-                        { $addToSet: { usedBy: req.user._id } }
-                    );
+                        { $pull: { usedBy: req.user._id } }
+                    ).catch(() => {});
                 }
+                throw saveErr;
+            }
 
+            if (value.paymentMethod === 'COD') {
                 await Cart.findOneAndDelete({ user: req.user._id });
 
                 // PRIVATE ADMIN ROOM ONLY
@@ -471,17 +541,24 @@ const orderController = {
 
                 const adminEmail = process.env.ADMIN_EMAIL || process.env.SMTP_MAIL;
                 if (adminEmail) {
+                    const safeCity = escapeHtml(savedOrder.shippingAddress.city);
+                    const safeState = escapeHtml(savedOrder.shippingAddress.state);
+                    const safeName = escapeHtml(savedOrder.shippingAddress.fullName);
+                    const safePhone = escapeHtml(savedOrder.shippingAddress.phone);
+
                     dispatchEmailAsync(
                         {
                             email: adminEmail,
-                            subject: `NEW COD ORDER - ₹${savedOrder.finalTotal} from ${savedOrder.shippingAddress.city}`,
+                            subject: sanitizeSubject(
+                                `NEW COD ORDER - ₹${savedOrder.finalTotal} from ${savedOrder.shippingAddress.city}`
+                            ),
                             message: `
                                 <div style="font-family: Arial, sans-serif; padding: 20px; border: 2px dashed #D4AF37;">
                                     <h2 style="color: #333;">New COD Order Received! 🚨</h2>
                                     <p><strong>Order ID:</strong> ${savedOrder._id}</p>
                                     <p><strong>Order Value:</strong> ₹${savedOrder.finalTotal}</p>
-                                    <p><strong>Customer:</strong> ${savedOrder.shippingAddress.fullName} (${savedOrder.shippingAddress.phone})</p>
-                                    <p><strong>Location:</strong> ${savedOrder.shippingAddress.city}, ${savedOrder.shippingAddress.state}</p>
+                                    <p><strong>Customer:</strong> ${safeName} (${safePhone})</p>
+                                    <p><strong>Location:</strong> ${safeCity}, ${safeState}</p>
                                 </div>
                             `,
                         },
@@ -503,6 +580,11 @@ const orderController = {
     // 2. GET MY ORDERS (Customer)
     async myOrders(req, res, next) {
         try {
+            await reconcilePendingOnlineOrders({
+                userId: req.user._id,
+                io: req.app.get('io'),
+            });
+
             const orders = await Order.find({ user: req.user._id }).sort({ createdAt: -1 });
 
             return res.status(200).json({
@@ -518,9 +600,17 @@ const orderController = {
     // 3. GET ALL ORDERS (Admin Control Room — Paginated)
     async allOrders(req, res, next) {
         try {
-            const page = Math.max(1, Number(req.query.page) || 1);
-            const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 10));
+            const rawPage = Number(req.query.page);
+            const rawLimit = Number(req.query.limit);
+            const page = Number.isFinite(rawPage) ? Math.max(1, Math.floor(rawPage)) : 1;
+            const limit = Number.isFinite(rawLimit)
+                ? Math.min(100, Math.max(1, Math.floor(rawLimit)))
+                : 10;
             const skip = (page - 1) * limit;
+
+            if (page === 1) {
+                await reconcilePendingOnlineOrders({ io: req.app.get('io') });
+            }
 
             const [orders, totalOrders] = await Promise.all([
                 Order.find()
@@ -551,6 +641,9 @@ const orderController = {
     async updateStatus(req, res, next) {
         try {
             const { id } = req.params;
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                return next(CustomErrorHandler.badRequest('Invalid order ID format.'));
+            }
 
             const statusSchema = Joi.object({
                 orderStatus: Joi.string().valid(
@@ -581,6 +674,20 @@ const orderController = {
                         )
                     );
                 }
+            }
+
+            // CANCELLED ya REFUNDED order ka paymentStatus galti se overwrite hone se rokein
+            if (
+                value.paymentStatus &&
+                value.paymentStatus !== existingOrder.paymentStatus &&
+                (existingOrder.orderStatus === 'CANCELLED' ||
+                    existingOrder.paymentStatus === 'REFUNDED')
+            ) {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        'Cannot modify payment status of a cancelled or already refunded order.'
+                    )
+                );
             }
 
             let refundedWallet = null;
@@ -669,10 +776,7 @@ const orderController = {
                 const ownerId = updatedOrder.user?._id?.toString() || updatedOrder.user?.toString();
                 if (ownerId) {
                     io.to(`user_${ownerId}`).emit('wallet-balance-updated', {
-                        wallet: {
-                            balanceInPaise: refundedWallet.balanceInPaise,
-                            balanceInRupees: Number((refundedWallet.balanceInPaise / 100).toFixed(2)),
-                        },
+                        wallet: formatSafeWalletSocketPayload(refundedWallet),
                     });
                 }
             }
@@ -693,6 +797,9 @@ const orderController = {
     async cancelOrder(req, res, next) {
         try {
             const { id } = req.params;
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                return next(CustomErrorHandler.badRequest('Invalid order ID format.'));
+            }
 
             const preCheck = await Order.findById(id).select('user orderStatus paymentStatus');
             if (!preCheck) {
@@ -796,28 +903,30 @@ const orderController = {
                 io.to('admins_room').emit('order-cancelled-by-customer', updatedOrder);
                 if (refundedWallet) {
                     io.to(`user_${req.user._id.toString()}`).emit('wallet-balance-updated', {
-                        wallet: {
-                            balanceInPaise: refundedWallet.balanceInPaise,
-                            balanceInRupees: Number((refundedWallet.balanceInPaise / 100).toFixed(2)),
-                        },
+                        wallet: formatSafeWalletSocketPayload(refundedWallet),
                     });
                 }
             }
 
-            // NON-BLOCKING ADMIN ALERT EMAIL
+            // NON-BLOCKING ADMIN ALERT EMAIL (HTML-escaped)
             const adminEmail = process.env.ADMIN_EMAIL || process.env.SMTP_MAIL;
             if (adminEmail) {
+                const safeName = escapeHtml(updatedOrder.shippingAddress?.fullName || '');
+                const safePhone = escapeHtml(updatedOrder.shippingAddress?.phone || '');
+
                 dispatchEmailAsync(
                     {
                         email: adminEmail,
-                        subject: `ORDER CANCELLED - #${updatedOrder._id.toString().slice(-6).toUpperCase()}`,
+                        subject: sanitizeSubject(
+                            `ORDER CANCELLED - #${updatedOrder._id.toString().slice(-6).toUpperCase()}`
+                        ),
                         message: `
                             <div style="font-family: Arial, sans-serif; padding: 20px; border: 2px dashed #ef4444;">
                                 <h2 style="color: #ef4444;">Order Cancelled by Customer ⚠️</h2>
                                 <p><strong>Order ID:</strong> ${updatedOrder._id}</p>
-                                <p><strong>Customer:</strong> ${updatedOrder.shippingAddress?.fullName} (${updatedOrder.shippingAddress?.phone})</p>
+                                <p><strong>Customer:</strong> ${safeName} (${safePhone})</p>
                                 <p><strong>Order Value:</strong> ₹${updatedOrder.finalTotal}</p>
-                                <p><strong>Payment:</strong> ${updatedOrder.paymentMethod} (${updatedOrder.paymentStatus})</p>
+                                <p><strong>Payment:</strong> ${escapeHtml(updatedOrder.paymentMethod)} (${escapeHtml(updatedOrder.paymentStatus)})</p>
                                 ${
                                     refundedAmountInRupees > 0
                                         ? `<p style="color: #16a34a;"><strong>Auto-Refunded:</strong> ₹${refundedAmountInRupees.toLocaleString('en-IN')} has been instantly credited to the customer's LuxeResin Pay wallet.</p>`

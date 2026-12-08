@@ -21,6 +21,13 @@ import admin from "../middlewares/admin.js";
 import reviewController from "../controllers/product/reviewController.js";
 import dashboardController from "../controllers/admin/dashboardController.js";
 import { forgotPasswordLimiter, resetPasswordLimiter } from "../middlewares/rateLimiter.js";
+import {
+    walletReadLimiter,
+    walletTopupLimiter,
+    walletPinLimiter,
+    walletOtpLimiter,
+    walletAdminLimiter
+} from "../middlewares/walletRateLimiter.js";
 import { uploadReviewMedia } from "../middlewares/reviewUpload.js";
 import walletController from "../controllers/wallet/walletController.js";
 
@@ -55,29 +62,33 @@ const authLimiter = rateLimit({
     message: { success: false, message: "Too many auth attempts. Please try again after 15 minutes." }
 });
 
+const refreshLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 40,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: "Too many session refresh requests. Please try again later." }
+});
+
 const couponLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 15,
     standardHeaders: true,
     legacyHeaders: false,
+    validate: { keyGeneratorIpFallback: false },
+    keyGenerator: (req) => (req.user?._id ? `user_${req.user._id.toString()}` : req.ip),
     message: { success: false, message: "Too many coupon attempts. Please try again later." }
 });
 
-// Yahi hai walletSensitiveLimiter (already defined right here)
+// Payment, Checkout, Cancel, aur Bespoke payment routes ke liye
 const walletSensitiveLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 15,
     standardHeaders: true,
     legacyHeaders: false,
-    message: { success: false, message: "Too many wallet requests. Please try again after 15 minutes." }
-});
-
-const walletOtpLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 5,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: { success: false, message: "Too many OTP requests. Please try again after 15 minutes." }
+    validate: { keyGeneratorIpFallback: false },
+    keyGenerator: (req) => (req.user?._id ? `user_${req.user._id.toString()}` : req.ip),
+    message: { success: false, message: "Too many payment requests. Please try again after 15 minutes." }
 });
 
 // ==========================================
@@ -87,7 +98,7 @@ router.post("/register", authLimiter, registerController.register);
 router.post("/login", authLimiter, loginController.login);
 router.get("/me", auth, userController.me);
 router.put("/user/address", auth, userController.updateAddress);
-router.post("/refresh", refreshController.refresh);
+router.post("/refresh", refreshLimiter, refreshController.refresh);
 router.post("/logout", auth, loginController.logout);
 router.post("/forgot-password", forgotPasswordLimiter, passwordController.forgotPassword);
 router.post("/reset-password/:token", resetPasswordLimiter, passwordController.resetPassword);
@@ -138,25 +149,29 @@ router.post("/payment/verify", auth, walletSensitiveLimiter, paymentController.v
 // ==========================================
 // 9. LUXERESIN PAY (WALLET) ROUTES
 // ==========================================
-router.get("/wallet", auth, walletController.getMyWallet);
-router.get("/wallet/passbook", auth, walletController.getPassbook);
-router.post("/wallet/pin", auth, walletSensitiveLimiter, walletController.setupPin);
-router.post("/wallet/pin/forgot-otp", auth, walletOtpLimiter, walletController.requestForgotPinOtp);
-router.post("/wallet/pin/reset", auth, walletOtpLimiter, walletController.resetPinWithOtp);
-router.post("/wallet/topup/create", auth, walletSensitiveLimiter, walletController.createTopupOrder);
-router.post("/wallet/topup/verify", auth, walletSensitiveLimiter, walletController.verifyTopup);
+router.get("/wallet", auth, walletReadLimiter, walletController.getMyWallet);
+router.get("/wallet/passbook", auth, walletReadLimiter, walletController.getPassbook);
 
-// Admin Security & Ledger Reconciliation
-router.put("/admin/wallet/:userId/freeze", auth, admin, walletController.adminToggleFreeze);
-router.get("/admin/wallet/:userId/audit", auth, admin, walletController.adminAuditWallet);
-router.get('/admin/wallets', [auth, admin], walletController.adminGetAllWallets);
+// PIN & OTP Security Routes (strict brute-force + SMTP spam protection)
+router.post("/wallet/pin", auth, walletPinLimiter, walletController.setupPin);
+router.post("/wallet/pin/forgot-otp", auth, walletOtpLimiter, walletController.requestForgotPinOtp);
+router.post("/wallet/pin/reset", auth, walletPinLimiter, walletController.resetPinWithOtp);
+
+// Top-Up Routes
+router.post("/wallet/topup/create", auth, walletTopupLimiter, walletController.createTopupOrder);
+router.post("/wallet/topup/verify", auth, walletTopupLimiter, walletController.verifyTopup);
+
+// Admin Security & Ledger Reconciliation (exact existing paths preserved)
+router.put("/admin/wallet/:userId/freeze", auth, admin, walletAdminLimiter, walletController.adminToggleFreeze);
+router.get("/admin/wallet/:userId/audit", auth, admin, walletAdminLimiter, walletController.adminAuditWallet);
+router.get("/admin/wallets", auth, admin, walletAdminLimiter, walletController.adminGetAllWallets);
 
 // ==========================================
 // 10. ORDER ROUTES
 // ==========================================
-router.post("/order/checkout", auth, walletSensitiveLimiter, orderController.placeOrder); // UPDATED
+router.post("/order/checkout", auth, walletSensitiveLimiter, orderController.placeOrder);
 router.get("/order/my-orders", auth, orderController.myOrders);
-router.put("/order/cancel/:id", auth, walletSensitiveLimiter, orderController.cancelOrder); // UPDATED
+router.put("/order/cancel/:id", auth, walletSensitiveLimiter, orderController.cancelOrder);
 router.get("/order/all", auth, admin, orderController.allOrders);
 router.put("/order/:id/status", auth, admin, orderController.updateStatus);
 
@@ -176,7 +191,7 @@ router.post("/custom-art", auth, upload.single("image"), customArtController.sub
 router.get("/custom-art/my-requests", auth, customArtController.getMyRequests);
 router.post("/custom-art/:id/create-payment", auth, walletSensitiveLimiter, customArtController.createRazorpayOrder);
 router.post("/custom-art/:id/verify-payment", auth, walletSensitiveLimiter, customArtController.verifyRazorpayPayment);
-router.post("/custom-art/:id/pay-wallet", auth, walletSensitiveLimiter, customArtController.payWithWallet); // NEW
+router.post("/custom-art/:id/pay-wallet", auth, walletSensitiveLimiter, customArtController.payWithWallet);
 router.get("/admin/custom-art", auth, admin, customArtController.getAllRequests);
 router.put("/admin/custom-art/:id", auth, admin, customArtController.updateRequest);
 

@@ -1,6 +1,8 @@
+import mongoose from 'mongoose';
 import { Cart, Product } from '../../models/index.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 import Joi from 'joi';
+import { reconcilePendingOnlineOrders } from '../payment/paymentController.js';
 
 // Sizes & Addons include karna zaroori hai taaki Cart.jsx & Checkout.jsx exact price dikhayein
 const CART_PRODUCT_FIELDS =
@@ -90,9 +92,14 @@ const cartController = {
         }
     },
 
-    // 2. GET CART (Secure Read)
+    // 2. GET CART (Secure Read + Tab-Close Auto-Reconcile)
     async getCart(req, res, next) {
         try {
+            await reconcilePendingOnlineOrders({
+                userId: req.user._id,
+                io: req.app.get('io'),
+            });
+
             const cart = await Cart.findOne({ user: req.user._id }).populate({
                 path: 'items.product',
                 select: CART_PRODUCT_FIELDS,
@@ -158,6 +165,9 @@ const cartController = {
     async removeItem(req, res, next) {
         try {
             const { itemId } = req.params;
+            if (!mongoose.Types.ObjectId.isValid(itemId)) {
+                return next(CustomErrorHandler.badRequest('Invalid cart item ID format.'));
+            }
 
             const cart = await Cart.findOneAndUpdate(
                 { user: req.user._id },
