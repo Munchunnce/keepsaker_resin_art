@@ -289,7 +289,7 @@ export const reconcilePendingBespokePayments = async ({ userId = null, io = null
                         }
                     } catch (err) {
                         console.error(
-                            `⚠️ Bespoke auto-reconcile skipped for ${reqDoc.razorpayOrderId}:`,
+                            ` Bespoke auto-reconcile skipped for ${reqDoc.razorpayOrderId}:`,
                             err.message
                         );
                     } finally {
@@ -303,7 +303,7 @@ export const reconcilePendingBespokePayments = async ({ userId = null, io = null
         );
     } catch (err) {
         // Reconciliation error kabhi bhi GET /my-requests ya GET /all ko crash nahi karega
-        console.error('⚠️ Bespoke auto-reconcile batch error:', err.message);
+        console.error('Bespoke auto-reconcile batch error:', err.message);
     }
 };
 
