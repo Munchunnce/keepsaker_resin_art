@@ -6,11 +6,22 @@
   "nav": {
     "home": "Home",
     "shop": "Shop",
+    "shopAll": "Shop All Artifacts",
+    "categories": "Categories",
     "customArt": "Custom Art",
+    "bespokeArt": "Bespoke Art",
+    "aboutUs": "About Us",
+    "searchDesktop": "SEARCH VAULT...",
+    "searchMobile": "SEARCH VAULT ARTIFACTS...",
+    "orders": "Orders",
     "myOrders": "My Orders",
     "wallet": "LuxeResin Pay",
+    "openWallet": "Open LuxeResin Pay Vault",
     "cart": "Cart",
-    "login": "Login",
+    "welcome": "Welcome, {{name}}",
+    "lock": "Lock",
+    "lockVault": "Lock Vault (Logout)",
+    "login": "Log In",
     "signup": "Sign Up",
     "logout": "Logout",
     "adminPanel": "Admin Panel"
@@ -107,6 +118,9 @@
   "toast": {
     "addedToCart": "Added to your cart!",
     "paymentSuccess": "Payment verified! Your order is confirmed.",
-    "orderUpdated": "Order status updated to {{status}}"
+    "orderUpdated": "Order status updated to {{status}}",
+    "logoutSuccess": "Vault locked successfully! 👋",
+    "logoutFailed": "Logout failed: {{reason}}",
+    "tryAgain": "Please try again"
   }
 }
