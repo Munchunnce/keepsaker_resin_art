@@ -1,0 +1,112 @@
+{
+  "brand": {
+    "name": "LuxeResin Art",
+    "tagline": "हाथ से बनी प्रीमियम रेज़िन कलाकृतियाँ"
+  },
+  "nav": {
+    "home": "होम",
+    "shop": "शॉप",
+    "customArt": "कस्टम आर्ट",
+    "myOrders": "मेरे ऑर्डर",
+    "wallet": "LuxeResin Pay",
+    "cart": "कार्ट",
+    "login": "लॉगिन",
+    "signup": "साइन अप",
+    "logout": "लॉगआउट",
+    "adminPanel": "Admin Panel"
+  },
+  "product": {
+    "addToCart": "कार्ट में जोड़ें",
+    "outOfStock": "स्टॉक खत्म",
+    "selectSize": "साइज़ चुनें",
+    "selectColor": "रंग चुनें",
+    "addons": "अतिरिक्त विकल्प (Add-ons)",
+    "quantity": "मात्रा",
+    "description": "प्रोडक्ट विवरण",
+    "handcraftedNote": "हर कलाकृति हाथ से बनाई जाती है; रंग और पैटर्न में हल्का प्राकृतिक अंतर इसे खास बनाता है।"
+  },
+  "cart": {
+    "title": "आपका शॉपिंग कार्ट",
+    "empty": "आपका कार्ट अभी खाली है।",
+    "continueShopping": "कलेक्शन देखें",
+    "subtotal": "कुल राशि",
+    "discount": "कूपन छूट",
+    "shipping": "डिलीवरी चार्ज",
+    "free": "मुफ़्त",
+    "total": "कुल देय राशि",
+    "couponPlaceholder": "कूपन कोड दर्ज करें",
+    "applyCoupon": "लागू करें",
+    "removeCoupon": "हटाएं",
+    "proceedCheckout": "चेकआउट पर जाएं"
+  },
+  "checkout": {
+    "title": "सुरक्षित चेकआउट",
+    "shippingAddress": "डिलीवरी का पता",
+    "fullName": "पूरा नाम",
+    "phone": "मोबाइल नंबर",
+    "addressLine": "मकान नंबर / गली / लैंडमार्क",
+    "city": "शहर",
+    "state": "राज्य",
+    "pincode": "पिन कोड",
+    "paymentMethod": "पेमेंट का तरीका चुनें",
+    "payOnline": "ऑनलाइन पेमेंट (UPI / कार्ड / नेटबैंकिंग)",
+    "payWallet": "LuxeResin Pay वॉलेट (1-टैप इंस्टेंट)",
+    "payCod": "कैश ऑन डिलीवरी (COD)",
+    "placeOrder": "ऑर्डर करें • ₹{{amount}}",
+    "processing": "पेमेंट की पुष्टि हो रही है...",
+    "reconciling": "आपके पेमेंट की स्थिति जांची जा रही है, कृपया प्रतीक्षा करें..."
+  },
+  "wallet": {
+    "title": "LuxeResin Pay वॉलेट",
+    "availableBalance": "उपलब्ध बैलेंस",
+    "addMoney": "वॉलेट में पैसे जोड़ें",
+    "enterAmount": "राशि दर्ज करें (₹)",
+    "topUpNow": "Razorpay से टॉप-अप करें",
+    "setPinTitle": "6-अंकों का वॉलेट PIN सेट करें",
+    "enterPinTitle": "6-अंकों का वॉलेट PIN दर्ज करें",
+    "verifyAndPay": "PIN सत्यापित करें और ₹{{amount}} भुगतान करें",
+    "insufficientBalance": "वॉलेट में पर्याप्त बैलेंस नहीं है। कृपया टॉप-अप करें या ऑनलाइन पेमेंट चुनें।",
+    "refundNote": "ऑर्डर रद्द करने पर रिफंड तुरंत आपके LuxeResin Pay वॉलेट में जमा हो जाता है।",
+    "transactions": "लेन-देन का इतिहास"
+  },
+  "orders": {
+    "title": "मेरे ऑर्डर",
+    "orderId": "ऑर्डर #{{id}}",
+    "placedOn": "ऑर्डर तिथि: {{date}}",
+    "cancelOrder": "ऑर्डर रद्द करें",
+    "status": {
+      "PENDING": "पेमेंट लंबित",
+      "CONFIRMED": "कन्फर्म हो गया",
+      "PAID": "भुगतान सफल",
+      "IN_MAKING": "तैयार हो रहा है",
+      "SHIPPED": "शिप हो गया",
+      "DELIVERED": "डिलीवर हो गया",
+      "CANCELLED": "रद्द किया गया",
+      "REFUNDED": "रिफंड हो गया"
+    }
+  },
+  "bespoke": {
+    "title": "कस्टम रेज़िन आर्ट बनवाएं",
+    "subtitle": "अपनी पसंद, साइज़ और रेफरेंस फोटो साझा करें और कस्टम कोटेशन पाएं।",
+    "uploadRef": "रेफरेंस फोटो अपलोड करें",
+    "notesPlaceholder": "रंग, साइज़ या अपनी खास पसंद के बारे में लिखें...",
+    "submitRequest": "कस्टम रिक्वेस्ट भेजें",
+    "estimatedQuote": "अनुमानित मूल्य: ₹{{amount}}",
+    "approveAndPay": "कोटेशन स्वीकार करें और भुगतान करें"
+  },
+  "footer": {
+    "quickLinks": "त्वरित लिंक",
+    "policies": "नीतियां और सहायता",
+    "privacyPolicy": "गोपनीयता नीति (Privacy Policy)",
+    "termsConditions": "नियम और शर्तें (Terms & Conditions)",
+    "refundPolicy": "रिफंड और रद्दीकरण नीति",
+    "shippingPolicy": "शिपिंग और डिलीवरी नीति",
+    "contactUs": "संपर्क करें",
+    "rights": "© {{year}} LuxeResin Art. सर्वाधिकार सुरक्षित।"
+  },
+  "toast": {
+    "addedToCart": "कार्ट में जोड़ दिया गया!",
+    "paymentSuccess": "पेमेंट सफल! आपका ऑर्डर कन्फर्म हो गया है।",
+    "orderUpdated": "ऑर्डर का स्टेटस अपडेट हुआ: {{status}}"
+  }
+}
