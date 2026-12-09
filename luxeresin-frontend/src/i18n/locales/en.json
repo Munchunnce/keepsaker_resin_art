@@ -1,0 +1,112 @@
+{
+  "brand": {
+    "name": "LuxeResin Art",
+    "tagline": "Handcrafted Luxury Resin Creations"
+  },
+  "nav": {
+    "home": "Home",
+    "shop": "Shop",
+    "customArt": "Custom Art",
+    "myOrders": "My Orders",
+    "wallet": "LuxeResin Pay",
+    "cart": "Cart",
+    "login": "Login",
+    "signup": "Sign Up",
+    "logout": "Logout",
+    "adminPanel": "Admin Panel"
+  },
+  "product": {
+    "addToCart": "Add to Cart",
+    "outOfStock": "Out of Stock",
+    "selectSize": "Select Size",
+    "selectColor": "Select Color",
+    "addons": "Optional Add-ons",
+    "quantity": "Quantity",
+    "description": "Product Details",
+    "handcraftedNote": "Each piece is individually hand-poured; minor natural variations make your artwork unique."
+  },
+  "cart": {
+    "title": "Your Shopping Cart",
+    "empty": "Your cart is currently empty.",
+    "continueShopping": "Explore Collection",
+    "subtotal": "Subtotal",
+    "discount": "Coupon Discount",
+    "shipping": "Shipping",
+    "free": "FREE",
+    "total": "Total Payable",
+    "couponPlaceholder": "Enter coupon code",
+    "applyCoupon": "Apply",
+    "removeCoupon": "Remove",
+    "proceedCheckout": "Proceed to Checkout"
+  },
+  "checkout": {
+    "title": "Secure Checkout",
+    "shippingAddress": "Delivery Address",
+    "fullName": "Full Name",
+    "phone": "Mobile Number",
+    "addressLine": "House / Street / Landmark",
+    "city": "City",
+    "state": "State",
+    "pincode": "PIN Code",
+    "paymentMethod": "Choose Payment Method",
+    "payOnline": "Pay Online (UPI / Cards / NetBanking)",
+    "payWallet": "LuxeResin Pay Wallet (1-Tap Instant)",
+    "payCod": "Cash on Delivery (COD)",
+    "placeOrder": "Place Order • ₹{{amount}}",
+    "processing": "Verifying Payment...",
+    "reconciling": "Confirming your payment status, please wait..."
+  },
+  "wallet": {
+    "title": "LuxeResin Pay Wallet",
+    "availableBalance": "Available Balance",
+    "addMoney": "Add Money to Wallet",
+    "enterAmount": "Enter Amount (₹)",
+    "topUpNow": "Top Up via Razorpay",
+    "setPinTitle": "Set 6-Digit Wallet PIN",
+    "enterPinTitle": "Enter 6-Digit Wallet PIN",
+    "verifyAndPay": "Verify PIN & Pay ₹{{amount}}",
+    "insufficientBalance": "Insufficient wallet balance. Please top up or use online payment.",
+    "refundNote": "Order cancellations are refunded instantly to your LuxeResin Pay wallet.",
+    "transactions": "Transaction History"
+  },
+  "orders": {
+    "title": "My Orders",
+    "orderId": "Order #{{id}}",
+    "placedOn": "Placed on {{date}}",
+    "cancelOrder": "Cancel Order",
+    "status": {
+      "PENDING": "Payment Pending",
+      "CONFIRMED": "Confirmed",
+      "PAID": "Paid",
+      "IN_MAKING": "In Making",
+      "SHIPPED": "Shipped",
+      "DELIVERED": "Delivered",
+      "CANCELLED": "Cancelled",
+      "REFUNDED": "Refunded"
+    }
+  },
+  "bespoke": {
+    "title": "Commission Custom Resin Art",
+    "subtitle": "Share your vision, dimensions, and reference photo for a personalized quote.",
+    "uploadRef": "Upload Reference Image",
+    "notesPlaceholder": "Describe colors, size, flower/photo preservation details...",
+    "submitRequest": "Submit Custom Request",
+    "estimatedQuote": "Estimated Quote: ₹{{amount}}",
+    "approveAndPay": "Approve Quote & Pay Now"
+  },
+  "footer": {
+    "quickLinks": "Quick Links",
+    "policies": "Policies & Support",
+    "privacyPolicy": "Privacy Policy",
+    "termsConditions": "Terms & Conditions",
+    "refundPolicy": "Refund & Cancellation Policy",
+    "shippingPolicy": "Shipping & Delivery Policy",
+    "contactUs": "Contact Us",
+    "rights": "© {{year}} LuxeResin Art. All rights reserved."
+  },
+  "toast": {
+    "addedToCart": "Added to your cart!",
+    "paymentSuccess": "Payment verified! Your order is confirmed.",
+    "orderUpdated": "Order status updated to {{status}}"
+  }
+}
