@@ -33,6 +33,7 @@ import ForgotPassword from './pages/ForgotPassword.jsx';
 import ResetPassword from './pages/ResetPassword.jsx';
 import LuxeResinPay from './pages/LuxeResinPay.jsx';
 import AdminWallets from './pages/admin/AdminWallets.jsx';
+import { AdminEnglishGuard } from './components/LanguageSwitcher/LanguageSwitcher.jsx';
 
 // Har route change par page ko automatically top par scroll karega
 const ScrollToTop = () => {
@@ -80,6 +81,7 @@ function App() {
 
     return (
         <Router>
+            <AdminEnglishGuard />
             <ScrollToTop />
             <Toaster
                 position="top-center"
