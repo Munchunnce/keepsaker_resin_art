@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
-import { STORAGE_KEY } from '../i18n';
+import { STORAGE_KEY } from '../../i18n/index.js';
 
 export function LanguageSwitcher({ className = '' }) {
   const { i18n } = useTranslation();
