@@ -6,10 +6,21 @@
   "nav": {
     "home": "होम",
     "shop": "शॉप",
+    "shopAll": "सभी कलाकृतियाँ देखें",
+    "categories": "श्रेणियाँ",
     "customArt": "कस्टम आर्ट",
+    "bespokeArt": "कस्टम आर्ट",
+    "aboutUs": "हमारे बारे में",
+    "searchDesktop": "कलेक्शन खोजें...",
+    "searchMobile": "रेज़िन कलाकृतियाँ खोजें...",
+    "orders": "ऑर्डर",
     "myOrders": "मेरे ऑर्डर",
     "wallet": "LuxeResin Pay",
+    "openWallet": "LuxeResin Pay वॉलेट खोलें",
     "cart": "कार्ट",
+    "welcome": "स्वागत है, {{name}}",
+    "lock": "लॉगआउट",
+    "lockVault": "वॉलेट लॉक करें (लॉगआउट)",
     "login": "लॉगिन",
     "signup": "साइन अप",
     "logout": "लॉगआउट",
@@ -107,6 +118,9 @@
   "toast": {
     "addedToCart": "कार्ट में जोड़ दिया गया!",
     "paymentSuccess": "पेमेंट सफल! आपका ऑर्डर कन्फर्म हो गया है।",
-    "orderUpdated": "ऑर्डर का स्टेटस अपडेट हुआ: {{status}}"
+    "orderUpdated": "ऑर्डर का स्टेटस अपडेट हुआ: {{status}}",
+    "logoutSuccess": "आपका अकाउंट सुरक्षित रूप से लॉक हो गया! 👋",
+    "logoutFailed": "लॉगआउट विफल: {{reason}}",
+    "tryAgain": "कृपया पुनः प्रयास करें"
   }
 }
