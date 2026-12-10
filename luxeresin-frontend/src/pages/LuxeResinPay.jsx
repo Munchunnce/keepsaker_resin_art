@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { Link } from 'react-router-dom';
 // import { io } from 'socket.io-client';
 import { createAuthenticatedSocket } from '../utils/socket';
 import toast from 'react-hot-toast';
@@ -292,7 +293,14 @@ const LuxeResinPay = ({ user = null }) => {
                         <strong className="uppercase tracking-wider text-red-400">
                             Wallet Frozen:
                         </strong>{' '}
-                        {wallet.frozenReason || 'Security review in progress. Contact LuxeResin Art support.'}
+                        {wallet.frozenReason || 'Security review in progress.'}{' '}
+                        <Link
+                            to="/contact-us"
+                            className="text-[#FCF6BA] font-bold underline hover:text-[#D4AF37] transition-colors"
+                        >
+                            Contact LuxeResin Art Support
+                        </Link>
+                        .
                     </div>
                 )}
 
@@ -464,9 +472,37 @@ const LuxeResinPay = ({ user = null }) => {
                                     : `Add ₹${Number(topupAmount || 0).toLocaleString('en-IN')} via UPI / Card`}
                             </button>
 
-                            <p className="text-[10px] text-gray-500 text-center">
-                                Closed-loop store credit (₹100 – ₹1,00,000). Redeemable on all
-                                LuxeResin Art & Bespoke orders.
+                            <p className="text-[10px] text-gray-400 text-center leading-relaxed">
+                                Closed-loop store credit (₹100 – ₹1,00,000), valid exclusively on
+                                LuxeResin Art &amp; non-withdrawable to bank accounts. By adding money,
+                                you agree to our{' '}
+                                <Link
+                                    to="/terms-and-conditions"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                                >
+                                    Terms &amp; Conditions
+                                </Link>
+                                ,{' '}
+                                <Link
+                                    to="/privacy-policy"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                                >
+                                    Privacy Policy
+                                </Link>
+                                , and{' '}
+                                <Link
+                                    to="/refund-policy"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                                >
+                                    Refund Policy
+                                </Link>
+                                .
                             </p>
                         </div>
                     </form>
