@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { submitCustomRequest } from '../features/customArt/customArtSlice';
 import toast from 'react-hot-toast';
@@ -560,6 +560,60 @@ const CustomArtRequest = () => {
                                         </div>
                                     </div>
                                 )}
+                            </div>
+
+                            {/* BESPOKE POLICY & PRIVACY CONSENT */}
+                            <div className="p-4 rounded-xl bg-[#D4AF37]/5 border border-[#D4AF37]/25 space-y-1.5">
+                                <p className="text-[11px] text-gray-300 leading-relaxed">
+                                    <span className="text-[#FCF6BA] font-bold">Bespoke Commission Policy:</span>{' '}
+                                    Requesting a studio quote is 100% free. Once you approve the quote and
+                                    complete payment, custom resin artworks are handcrafted to your
+                                    specifications (7–14 business days) and are{' '}
+                                    <span className="text-white font-semibold">
+                                        non-cancellable and non-refundable
+                                    </span>
+                                    .
+                                </p>
+                                <p className="text-[11px] text-gray-400 leading-relaxed">
+                                    By submitting your vision and reference photo, you agree to LuxeResin
+                                    Art&apos;s{' '}
+                                    <Link
+                                        to="/refund-policy"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                                    >
+                                        Refund Policy
+                                    </Link>
+                                    ,{' '}
+                                    <Link
+                                        to="/shipping-policy"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                                    >
+                                        Shipping Policy
+                                    </Link>
+                                    ,{' '}
+                                    <Link
+                                        to="/terms-and-conditions"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                                    >
+                                        Terms &amp; Conditions
+                                    </Link>
+                                    , and{' '}
+                                    <Link
+                                        to="/privacy-policy"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                                    >
+                                        Privacy Policy
+                                    </Link>
+                                    .
+                                </p>
                             </div>
 
                             {/* SUBMIT CTA */}
