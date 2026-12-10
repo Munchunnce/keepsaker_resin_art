@@ -105,9 +105,23 @@ const Navbar = () => {
               />
               <button
                 type="submit"
-                className="text-gray-500 hover:text-[#D4AF37] ml-1.5 text-sm transition-colors cursor-pointer"
+                aria-label="Search"
+                className="text-gray-500 hover:text-[#D4AF37] ml-1.5 flex items-center justify-center transition-colors cursor-pointer"
               >
-                🔍
+                <svg
+                  className="w-4 h-4"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth="2"
+                    d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z"
+                  />
+                </svg>
               </button>
             </form>
           </div>
@@ -256,9 +270,23 @@ const Navbar = () => {
             />
             <button
               type="submit"
-              className="text-gray-400 hover:text-[#D4AF37] ml-2 text-base cursor-pointer"
+              aria-label="Search"
+              className="text-gray-400 hover:text-[#D4AF37] ml-2 flex items-center justify-center transition-colors cursor-pointer"
             >
-              🔍
+              <svg
+                className="w-4 h-4"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                  d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z"
+                />
+              </svg>
             </button>
           </form>
 
