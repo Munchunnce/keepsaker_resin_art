@@ -34,6 +34,11 @@ import ResetPassword from './pages/ResetPassword.jsx';
 import LuxeResinPay from './pages/LuxeResinPay.jsx';
 import AdminWallets from './pages/admin/AdminWallets.jsx';
 import { AdminEnglishGuard } from './components/LanguageSwitcher/LanguageSwitcher.jsx';
+import PrivacyPolicy from './pages/legal/PrivacyPolicy.jsx';
+import TermsAndConditions from './pages/legal/TermsAndConditions.jsx';
+import RefundPolicy from './pages/legal/RefundPolicy.jsx';
+import ShippingPolicy from './pages/legal/ShippingPolicy.jsx';
+import ContactUs from './pages/legal/ContactUs.jsx';
 
 // Har route change par page ko automatically top par scroll karega
 const ScrollToTop = () => {
@@ -100,6 +105,11 @@ function App() {
                 <Route path="/register" element={<Register />} />
                 <Route path="/forgot-password" element={<ForgotPassword />} />
                 <Route path="/reset-password/:token" element={<ResetPassword />} />
+                <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+                <Route path="/terms-and-conditions" element={<TermsAndConditions />} />
+                <Route path="/refund-policy" element={<RefundPolicy />} />
+                <Route path="/shipping-policy" element={<ShippingPolicy />} />
+                <Route path="/contact-us" element={<ContactUs />} />
 
                 {/* 🔒 PROTECTED ROUTES (Sirf logged-in users ke liye) */}
                 <Route element={<ProtectedRoute />}>
