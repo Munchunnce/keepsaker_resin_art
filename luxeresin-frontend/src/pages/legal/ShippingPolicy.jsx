@@ -27,8 +27,21 @@ const ShippingPolicy = () => {
 
       <section className="space-y-2">
         <h2 className="text-base font-bold text-[#FCF6BA]">3. Shipping Charges &amp; Protective Packaging</h2>
-        <p>
-          Applicable shipping charges (or free delivery eligibility) are displayed clearly at checkout prior to payment. All resin artworks are secured in multi-layer bubble cushioning and rigid outer boxes for safe transit.
+        <ul className="list-disc pl-5 space-y-1.5">
+          <li>
+            <span className="text-white font-semibold">Standard Orders of ₹5,000 &amp; Above:</span>{" "}
+            <span className="text-[#FCF6BA] font-semibold">Complimentary insured shipping</span> across India (calculated on the order value after applicable coupon discounts).
+          </li>
+          <li>
+            <span className="text-white font-semibold">Standard Orders Below ₹5,000:</span> A flat{" "}
+            <span className="text-white font-semibold">₹250 insured shipping fee</span> applies.
+          </li>
+          <li>
+            <span className="text-white font-semibold">Bespoke &amp; Oversized Artworks:</span> Shipping charges (if applicable based on weight and dimensions) are specified clearly in your custom quotation prior to payment.
+          </li>
+        </ul>
+        <p className="pt-1">
+          Final applicable shipping charges are always displayed transparently at checkout before you complete payment. Every resin artwork is secured in multi-layer bubble cushioning and rigid outer boxes for safe transit.
         </p>
       </section>
 
