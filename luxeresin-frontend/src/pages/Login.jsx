@@ -101,10 +101,29 @@ const Login = () => {
                         {errors.password && <p className="text-red-400 text-[10px] mt-1.5 font-bold uppercase tracking-wide drop-shadow-md">{errors.password.message}</p>}
                     </div>
 
+                    {/* LEGAL CONSENT LINE */}
+                    <p className="text-[11px] text-gray-300 text-center leading-relaxed pt-1">
+                        By signing in, you agree to LuxeResin Art&apos;s{' '}
+                        <Link
+                            to="/terms-and-conditions"
+                            className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                        >
+                            Terms &amp; Conditions
+                        </Link>{' '}
+                        and{' '}
+                        <Link
+                            to="/privacy-policy"
+                            className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                        >
+                            Privacy Policy
+                        </Link>
+                        .
+                    </p>
+
                     <button
                         type="submit"
                         disabled={isSubmitting}
-                        className="w-full relative overflow-hidden group/btn flex justify-center py-4 px-4 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-xs font-black uppercase tracking-widest rounded-sm focus:outline-none disabled:opacity-50 transition-all duration-500 shadow-[0_0_20px_rgba(212,175,55,0.4)] hover:shadow-[0_0_40px_rgba(212,175,55,0.8)] mt-8 cursor-pointer transform-gpu hover:scale-105"
+                        className="w-full relative overflow-hidden group/btn flex justify-center py-4 px-4 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-xs font-black uppercase tracking-widest rounded-sm focus:outline-none disabled:opacity-50 transition-all duration-500 shadow-[0_0_20px_rgba(212,175,55,0.4)] hover:shadow-[0_0_40px_rgba(212,175,55,0.8)] mt-4 cursor-pointer transform-gpu hover:scale-105"
                     >
                         {/* Shimmer Effect */}
                         <div className="absolute inset-0 w-full h-full bg-gradient-to-r from-transparent via-white/40 to-transparent -translate-x-full group-hover/btn:translate-x-full transition-transform duration-1000"></div>
