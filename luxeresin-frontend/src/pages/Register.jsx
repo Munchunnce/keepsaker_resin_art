@@ -123,6 +123,24 @@ const Register = () => {
                         />
                         {errors.repeat_password && <p className="text-red-400 text-[10px] mt-1.5 font-bold uppercase tracking-wide drop-shadow-md">{errors.repeat_password.message}</p>}
                     </div>
+                    {/* LEGAL CONSENT LINE */}
+                    <p className="text-[11px] text-gray-300 text-center leading-relaxed pt-1">
+                        By creating an account, you agree to LuxeResin Art&apos;s{' '}
+                        <Link
+                            to="/terms-and-conditions"
+                            className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                        >
+                            Terms &amp; Conditions
+                        </Link>{' '}
+                        and{' '}
+                        <Link
+                            to="/privacy-policy"
+                            className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                        >
+                            Privacy Policy
+                        </Link>
+                        .
+                    </p>
 
                     <button
                         type="submit"
