@@ -825,7 +825,7 @@ const Checkout = () => {
               </div>
 
               {/* TOTAL */}
-              <div className="flex justify-between items-end border-t border-white/10 pt-5 mb-8">
+              <div className="flex justify-between items-end border-t border-white/10 pt-5 mb-6">
                 <div>
                   <span className="text-xs font-black text-gray-400 uppercase tracking-[0.2em] block">
                     Total Payable
@@ -838,6 +838,47 @@ const Checkout = () => {
                   ₹{total.toLocaleString("en-IN")}
                 </span>
               </div>
+
+              {/* LEGAL CONSENT NOTICE (Opens in new tab so address form state is preserved) */}
+              <p className="text-[11px] text-gray-400 text-center leading-relaxed mb-5">
+                By placing this order, you agree to LuxeResin Art&apos;s{" "}
+                <Link
+                  to="/terms-and-conditions"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                >
+                  Terms &amp; Conditions
+                </Link>
+                ,{" "}
+                <Link
+                  to="/privacy-policy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                >
+                  Privacy Policy
+                </Link>
+                ,{" "}
+                <Link
+                  to="/refund-policy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                >
+                  Refund Policy
+                </Link>
+                , and{" "}
+                <Link
+                  to="/shipping-policy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                >
+                  Shipping Policy
+                </Link>
+                .
+              </p>
 
               {/* 3D METALLIC GOLD CTA BUTTON */}
               <button
