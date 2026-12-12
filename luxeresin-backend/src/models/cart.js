@@ -26,8 +26,8 @@ const cartItemSchema = new mongoose.Schema({
         type: [String], // User 1 se zyada addon chun sakta hai (e.g., ["LED", "Gold Flakes"])
         default: []
     }
-}, //{ _id: false } // Item ki alag ID nahi banayenge, taaki DB clean rahe
-);
+});
+
 // Main Cart Schema (Ek User ka ek hi Cart hoga)
 const cartSchema = new mongoose.Schema(
     {
@@ -38,7 +38,21 @@ const cartSchema = new mongoose.Schema(
             unique: true // Ek user ke 2 cart nahi ho sakte
         },
         items: [cartItemSchema], // Upar banaya hua item schema Array mein aayega
-        
+
+        // --- ABANDONED CART RADAR TRACKING ---
+        abandonedEmailSentAt: {
+            type: Date,
+            default: null
+        },
+        recoveryEmailCount: {
+            type: Number,
+            default: 0
+        },
+        lastRecoveryCoupon: {
+            type: String,
+            default: null
+        }
+
         // Cart ka total bill DB mein save nahi karte, wo API request ke time calculate karte hain 
         // taaki agar admin product ka price change kare, toh cart ka price apne aap update ho jaye!
     },
@@ -46,6 +60,9 @@ const cartSchema = new mongoose.Schema(
         timestamps: true,
     }
 );
+
+// Fast 30-min+ abandoned cart queries ke liye index
+cartSchema.index({ updatedAt: 1 });
 
 const Cart = mongoose.model('Cart', cartSchema, 'carts');
 
