@@ -11,10 +11,10 @@ const userSchema = new mongoose.Schema(
         email: {
             type: String,
             required: [true, 'Email is required'],
-            unique: true,
+            unique: true, // Unique khud $O(\log N)$ B-Tree index banata hai
             trim: true,
             lowercase: true,
-            index: true,
+            maxLength: [100, 'Email cannot exceed 100 characters'],
             match: [
                 /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/,
                 'Please enter a valid email address',
@@ -31,13 +31,31 @@ const userSchema = new mongoose.Schema(
             default: 'Customer',
         },
         address: {
-            fullName: { type: String, trim: true },
-            phone: { type: String, match: /^[0-9]{10}$/ },
-            pincode: { type: String, match: /^[0-9]{6}$/ },
-            streetAddress: { type: String },
-            city: { type: String },
-            state: { type: String },
+            fullName: { type: String, trim: true, maxLength: 80 },
+            phone: { type: String, trim: true, match: /^[0-9]{10}$/ },
+            pincode: { type: String, trim: true, match: /^[0-9]{6}$/ },
+            streetAddress: { type: String, trim: true, maxLength: 200 },
+            city: { type: String, trim: true, maxLength: 60 },
+            state: { type: String, trim: true, maxLength: 60 },
         },
+
+        // --- COD RISK & RTO GUARD (Admin / System Controlled Only) ---
+        rtoCount: {
+            type: Number,
+            default: 0,
+            min: 0,
+        },
+        codBlocked: {
+            type: Boolean,
+            default: false,
+        },
+        codBlockedReason: {
+            type: String,
+            trim: true,
+            maxLength: 200,
+            default: '',
+        },
+
         resetPasswordToken: {
             type: String,
             select: false,
@@ -51,7 +69,21 @@ const userSchema = new mongoose.Schema(
     },
     {
         timestamps: true,
+        toJSON: {
+            transform: (_doc, ret) => {
+                delete ret.password_hash;
+                delete ret.resetPasswordToken;
+                delete ret.resetPasswordExpires;
+                return ret;
+            },
+        },
     }
+);
+
+// Partial B-Tree Index: Sirf blocked users index honge (Zero Atlas M0 RAM waste)
+userSchema.index(
+    { codBlocked: 1 },
+    { partialFilterExpression: { codBlocked: true } }
 );
 
 const User = mongoose.model('User', userSchema, 'users');
