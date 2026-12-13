@@ -13,6 +13,7 @@ import WalletPinModal from '../components/wallet/WalletPinModal';
 import toast from 'react-hot-toast';
 import { createAuthenticatedSocket } from '../utils/socket';
 import { loadRazorpayScript } from '../utils/loadRazorpay';
+import { canDownloadOrderInvoice, downloadOrderInvoicePdf } from '../utils/downloadInvoice';
 
 // STANDARD ORDER LIVE STEPS
 const STANDARD_STEPS = [
@@ -95,6 +96,9 @@ const MyOrders = () => {
     // ORDER CANCEL MODAL STATES
     const [orderToCancel, setOrderToCancel] = useState(null);
     const [cancellingOrderId, setCancellingOrderId] = useState(null);
+
+    // invoice PDF
+    const [downloadingInvoiceId, setDownloadingInvoiceId] = useState(null);
 
     // BESPOKE CHECKOUT MODAL STATES (Razorpay + LuxeResin Pay)
     const [selectedRequest, setSelectedRequest] = useState(null);
@@ -239,6 +243,20 @@ const MyOrders = () => {
             toast.error(getErrorMessage(error, 'Failed to cancel order.'));
         } finally {
             setCancellingOrderId(null);
+        }
+    };
+
+    // PDF Download
+    const handleDownloadInvoice = async (order) => {
+        if (!order?._id || downloadingInvoiceId) return;
+        try {
+            setDownloadingInvoiceId(order._id);
+            await downloadOrderInvoicePdf(order);
+            toast.success('Invoice PDF downloaded! 📄');
+        } catch (error) {
+            toast.error(getErrorMessage(error, 'Failed to download invoice PDF.'));
+        } finally {
+            setDownloadingInvoiceId(null);
         }
     };
 
@@ -775,7 +793,7 @@ const MyOrders = () => {
                                                     </p>
                                                 )}
 
-                                                {canCancel && (
+                                                {/* {canCancel && (
                                                     <div className="pt-1">
                                                         <button
                                                             type="button"
@@ -786,7 +804,34 @@ const MyOrders = () => {
                                                             {cancellingOrderId === order._id ? 'Cancelling...' : 'Cancel Order'}
                                                         </button>
                                                     </div>
-                                                )}
+                                                )} */}
+                                                {(canDownloadOrderInvoice(order) || canCancel) && (
+                                                <div className="pt-1 flex flex-wrap items-center gap-2.5">
+                                                    {canDownloadOrderInvoice(order) && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={downloadingInvoiceId === order._id}
+                                                            onClick={() => handleDownloadInvoice(order)}
+                                                            className="px-4 py-2 text-[10px] font-black uppercase tracking-[0.2em] text-[#FCF6BA] bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 hover:border-[#D4AF37]/75 rounded-sm transition-all cursor-pointer disabled:opacity-45"
+                                                        >
+                                                            {downloadingInvoiceId === order._id
+                                                                ? 'Generating PDF...'
+                                                                : '📄 Download Invoice'}
+                                                        </button>
+                                                    )}
+
+                                                    {canCancel && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={cancellingOrderId === order._id}
+                                                            onClick={() => setOrderToCancel(order)}
+                                                            className="px-4 py-2 text-[10px] font-black uppercase tracking-[0.2em] text-red-400 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 hover:border-red-500/60 rounded-sm transition-all cursor-pointer disabled:opacity-40"
+                                                        >
+                                                            {cancellingOrderId === order._id ? 'Cancelling...' : 'Cancel Order'}
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            )}
                                             </div>
 
                                             <div className="text-left sm:text-right w-full sm:w-auto px-6 py-4 bg-[#050505] rounded-xl border border-[#D4AF37]/25 shadow-[inset_0_1px_0_rgba(252,246,186,0.12)]">

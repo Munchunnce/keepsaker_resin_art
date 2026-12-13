@@ -3,6 +3,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { fetchAllOrders, updateOrderLive, updateOrderStatus } from '../../features/order/orderSlice';
 import { createAuthenticatedSocket } from '../../utils/socket';
 import axiosInstance from '../../services/axiosInstance';
+import { canDownloadOrderInvoice, downloadOrderInvoicePdf } from '../../utils/downloadInvoice';
 import toast from 'react-hot-toast';
 
 const PAGE_LIMIT = 10;
@@ -87,6 +88,7 @@ const AdminOrders = () => {
     const { user } = useSelector((state) => state.auth);
     const [page, setPage] = useState(1);
     const [updatingId, setUpdatingId] = useState(null);
+    const [downloadingInvoiceId, setDownloadingInvoiceId] = useState(null);
     const pageRef = useRef(page);
 
     // AWB & Courier Shipment Modal States
@@ -295,6 +297,19 @@ const AdminOrders = () => {
         await handleCopyText(formatted, 'Full shipping address copied for parcel! 📦');
     };
 
+    const handleDownloadInvoice = async (order) => {
+        if (!order?._id || downloadingInvoiceId) return;
+        try {
+            setDownloadingInvoiceId(order._id);
+            await downloadOrderInvoicePdf(order);
+            toast.success('Invoice PDF downloaded! 📄');
+        } catch (error) {
+            toast.error(getErrorMessage(error, 'Failed to download invoice PDF.'));
+        } finally {
+            setDownloadingInvoiceId(null);
+        }
+    };
+
     if (loading && safeOrders.length === 0) {
         return (
             <div className="text-[#D4AF37] font-bold tracking-widest uppercase text-sm mt-10 animate-pulse">
@@ -378,6 +393,16 @@ const AdminOrders = () => {
                                                           })
                                                         : '—'}
                                                 </p>
+                                                {canDownloadOrderInvoice(order) && (
+                                                    <button
+                                                        type="button"
+                                                        disabled={downloadingInvoiceId === order._id}
+                                                        onClick={() => handleDownloadInvoice(order)}
+                                                        className="mt-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-[#D4AF37]/10 hover:bg-[#D4AF37]/25 text-[#FCF6BA] border border-[#D4AF37]/35 text-[9px] font-black uppercase tracking-widest transition-colors cursor-pointer disabled:opacity-45"
+                                                    >
+                                                        {downloadingInvoiceId === order._id ? 'Generating...' : '📄 Invoice PDF'}
+                                                    </button>
+                                                )}
                                             </td>
 
                                             <td className="px-6 py-5 min-w-[260px] max-w-[340px]">
