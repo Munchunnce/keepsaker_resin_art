@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import { loadRazorpayScript } from "../utils/loadRazorpay";
@@ -7,8 +7,6 @@ import { clearCartOnLogout, fetchCart } from "../features/cart/cartSlice";
 import axiosInstance from "../services/axiosInstance";
 import WalletPinModal from "../components/wallet/WalletPinModal";
 import toast from "react-hot-toast";
-
-
 
 const getAddonName = (addon) =>
   typeof addon === "string" ? addon : addon?.addonName || "";
@@ -69,6 +67,16 @@ const Checkout = () => {
   const [paymentMethod, setPaymentMethod] = useState("COD");
   const [processingPayment, setProcessingPayment] = useState(false);
 
+  // COD Risk Guard Policy State (Backend-synced)
+  const [codPolicy, setCodPolicy] = useState({
+    codEnabled: true,
+    codMinOrderAmount: 499,
+    codMaxOrderAmount: 5000,
+    blockedCodPincodes: [],
+    accountCodAllowed: true,
+    accountBlockReason: "",
+  });
+
   // LuxeResin Pay States & Anti-Double-Checkout Lock
   const checkoutAttemptKeyRef = useRef(crypto.randomUUID());
   const pendingAddressRef = useRef(null);
@@ -123,6 +131,25 @@ const Checkout = () => {
     };
   }, []);
 
+  // Live COD Risk Guard Policy Fetch (ESLint-safe)
+  useEffect(() => {
+    let isMounted = true;
+    const loadCodPolicy = async () => {
+      try {
+        const res = await axiosInstance.get("/store/cod-policy");
+        if (isMounted && res.data?.data) {
+          setCodPolicy((prev) => ({ ...prev, ...res.data.data }));
+        }
+      } catch {
+        // Fallback defaults active rahenge; final check backend strictly enforce karega
+      }
+    };
+    loadCodPolicy();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
   const items = cart?.items || [];
 
   // Cart load hone ke baad hi empty check par redirect karo
@@ -156,6 +183,45 @@ const Checkout = () => {
     city: existingAddress.city || "",
     state: existingAddress.state || "",
   });
+
+  // O(1) Hash Set for blocked COD pincodes
+  const blockedPincodeSet = useMemo(
+    () => new Set(codPolicy.blockedCodPincodes || []),
+    [codPolicy.blockedCodPincodes]
+  );
+
+  // Live COD Eligibility Check (Zero extra re-render, ESLint-clean)
+  const codBlockReason = (() => {
+    if (!codPolicy.codEnabled) {
+      return "Cash on Delivery is temporarily disabled. Please pay online or via LuxeResin Pay.";
+    }
+    if (!codPolicy.accountCodAllowed) {
+      return (
+        codPolicy.accountBlockReason ||
+        "COD is not available for this account. Please use Online Payment or LuxeResin Pay."
+      );
+    }
+    if (total > 0 && total < codPolicy.codMinOrderAmount) {
+      return `COD is available on orders of ₹${Number(
+        codPolicy.codMinOrderAmount
+      ).toLocaleString("en-IN")} and above.`;
+    }
+    if (total > codPolicy.codMaxOrderAmount) {
+      return `For security, COD is capped at ₹${Number(
+        codPolicy.codMaxOrderAmount
+      ).toLocaleString("en-IN")}. Use Razorpay or LuxeResin Pay for this order.`;
+    }
+    if (formData.pincode.length === 6 && blockedPincodeSet.has(formData.pincode)) {
+      return `COD is not serviceable for PIN ${formData.pincode}. Prepaid insured delivery is available.`;
+    }
+    return "";
+  })();
+
+  const isCodAllowed = !codBlockReason;
+
+  // Derived active payment method: COD block hote hi automatically Razorpay (ONLINE) select hoga
+  const activePaymentMethod =
+    paymentMethod === "COD" && !isCodAllowed ? "ONLINE" : paymentMethod;
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
@@ -212,7 +278,6 @@ const Checkout = () => {
         getErrorMessage(err, "LuxeResin Pay checkout failed. Please try again.")
       );
       setProcessingPayment(false);
-      // Galat PIN par modal khula rahega taaki customer retry kar sake
     }
   };
 
@@ -244,7 +309,7 @@ const Checkout = () => {
       return;
     }
 
-    if (paymentMethod === "LUXERESIN_PAY") {
+    if (activePaymentMethod === "LUXERESIN_PAY") {
       if (walletLoading || !wallet) {
         toast.error("Loading LuxeResin Pay vault... please wait a moment.");
         return;
@@ -275,8 +340,13 @@ const Checkout = () => {
       return;
     }
 
-    if (paymentMethod === "ONLINE") {
+    if (activePaymentMethod === "ONLINE") {
       handleRazorpayPayment(cleanAddress);
+      return;
+    }
+
+    if (!isCodAllowed) {
+      toast.error(codBlockReason || "COD is not available for this order.");
       return;
     }
 
@@ -488,6 +558,7 @@ const Checkout = () => {
                       name="fullName"
                       value={formData.fullName}
                       onChange={handleInputChange}
+                      maxLength={80}
                       placeholder="Enter recipient full name"
                       required
                       className="w-full px-4 py-3.5 bg-[#050505] border border-white/10 rounded-lg text-sm text-white placeholder-gray-600 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)] focus:border-[#D4AF37] focus:shadow-[inset_0_2px_6px_rgba(0,0,0,0.8),0_0_15px_rgba(212,175,55,0.2)] outline-none transition-all"
@@ -521,6 +592,7 @@ const Checkout = () => {
                     name="streetAddress"
                     value={formData.streetAddress}
                     onChange={handleInputChange}
+                    maxLength={200}
                     placeholder="House No., Street, Area, Landmark"
                     required
                     className="w-full px-4 py-3.5 bg-[#050505] border border-white/10 rounded-lg text-sm text-white placeholder-gray-600 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)] focus:border-[#D4AF37] focus:shadow-[inset_0_2px_6px_rgba(0,0,0,0.8),0_0_15px_rgba(212,175,55,0.2)] outline-none transition-all"
@@ -537,6 +609,7 @@ const Checkout = () => {
                       name="city"
                       value={formData.city}
                       onChange={handleInputChange}
+                      maxLength={60}
                       placeholder="e.g., Patna"
                       required
                       className="w-full px-4 py-3.5 bg-[#050505] border border-white/10 rounded-lg text-sm text-white placeholder-gray-600 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)] focus:border-[#D4AF37] focus:shadow-[inset_0_2px_6px_rgba(0,0,0,0.8),0_0_15px_rgba(212,175,55,0.2)] outline-none transition-all"
@@ -552,6 +625,7 @@ const Checkout = () => {
                       name="state"
                       value={formData.state}
                       onChange={handleInputChange}
+                      maxLength={60}
                       placeholder="e.g., Bihar"
                       required
                       className="w-full px-4 py-3.5 bg-[#050505] border border-white/10 rounded-lg text-sm text-white placeholder-gray-600 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)] focus:border-[#D4AF37] focus:shadow-[inset_0_2px_6px_rgba(0,0,0,0.8),0_0_15px_rgba(212,175,55,0.2)] outline-none transition-all"
@@ -589,7 +663,7 @@ const Checkout = () => {
                     {/* LUXERESIN PAY TILE (FULL WIDTH FEATURED) */}
                     <label
                       className={`sm:col-span-2 relative flex items-start justify-between gap-4 p-5 rounded-xl border cursor-pointer transition-all duration-300 ${
-                        paymentMethod === "LUXERESIN_PAY"
+                        activePaymentMethod === "LUXERESIN_PAY"
                           ? "bg-gradient-to-r from-[#1a1509] via-[#120f07] to-[#0a0906] border-[#D4AF37] shadow-[0_12px_35px_-10px_rgba(212,175,55,0.4),inset_0_1px_0_rgba(252,246,186,0.3)] -translate-y-0.5"
                           : "bg-[#070707] border-[#D4AF37]/25 hover:border-[#D4AF37]/60"
                       }`}
@@ -598,7 +672,7 @@ const Checkout = () => {
                         <input
                           type="radio"
                           name="payment"
-                          checked={paymentMethod === "LUXERESIN_PAY"}
+                          checked={activePaymentMethod === "LUXERESIN_PAY"}
                           onChange={() => setPaymentMethod("LUXERESIN_PAY")}
                           className="mt-1 w-4 h-4 accent-[#D4AF37] cursor-pointer"
                         />
@@ -660,30 +734,42 @@ const Checkout = () => {
                       )}
                     </label>
 
-                    {/* COD TILE */}
+                    {/* COD TILE (LIVE RISK GUARD PROTECTED) */}
                     <label
-                      className={`relative flex items-start gap-4 p-5 rounded-xl border cursor-pointer transition-all duration-300 ${
-                        paymentMethod === "COD"
-                          ? "bg-gradient-to-b from-[#17140b] to-[#0b0a06] border-[#D4AF37] shadow-[0_12px_30px_-10px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(252,246,186,0.25)] -translate-y-0.5"
-                          : "bg-[#070707] border-white/10 hover:border-white/25"
+                      className={`relative flex items-start gap-4 p-5 rounded-xl border transition-all duration-300 ${
+                        !isCodAllowed
+                          ? "bg-[#060606] border-white/5 opacity-55 cursor-not-allowed"
+                          : activePaymentMethod === "COD"
+                          ? "bg-gradient-to-b from-[#17140b] to-[#0b0a06] border-[#D4AF37] shadow-[0_12px_30px_-10px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(252,246,186,0.25)] -translate-y-0.5 cursor-pointer"
+                          : "bg-[#070707] border-white/10 hover:border-white/25 cursor-pointer"
                       }`}
                     >
                       <input
                         type="radio"
                         name="payment"
-                        checked={paymentMethod === "COD"}
-                        onChange={() => setPaymentMethod("COD")}
-                        className="mt-1 w-4 h-4 accent-[#D4AF37] cursor-pointer"
+                        disabled={!isCodAllowed}
+                        checked={activePaymentMethod === "COD"}
+                        onChange={() => isCodAllowed && setPaymentMethod("COD")}
+                        className="mt-1 w-4 h-4 accent-[#D4AF37] cursor-pointer disabled:cursor-not-allowed"
                       />
                       <div>
-                        <span className="text-sm font-black text-white block tracking-wide">
-                          Pay on Delivery
-                        </span>
+                        <div className="flex items-center flex-wrap gap-2">
+                          <span className="text-sm font-black text-white tracking-wide">
+                            Pay on Delivery
+                          </span>
+                          {!isCodAllowed && (
+                            <span className="text-[9px] bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-sm font-black uppercase tracking-widest">
+                              Prepaid Only
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[10px] font-bold uppercase tracking-widest text-[#D4AF37]/80 block mt-0.5">
                           Cash / UPI at Doorstep
                         </span>
                         <span className="text-xs text-gray-400 block mt-2 leading-relaxed">
-                          Pay securely when your handcrafted resin artifact arrives.
+                          {isCodAllowed
+                            ? "Pay securely when your handcrafted resin artifact arrives."
+                            : codBlockReason}
                         </span>
                       </div>
                     </label>
@@ -691,7 +777,7 @@ const Checkout = () => {
                     {/* RAZORPAY ONLINE TILE */}
                     <label
                       className={`relative flex items-start gap-4 p-5 rounded-xl border cursor-pointer transition-all duration-300 ${
-                        paymentMethod === "ONLINE"
+                        activePaymentMethod === "ONLINE"
                           ? "bg-gradient-to-b from-[#17140b] to-[#0b0a06] border-[#D4AF37] shadow-[0_12px_30px_-10px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(252,246,186,0.25)] -translate-y-0.5"
                           : "bg-[#070707] border-white/10 hover:border-white/25"
                       }`}
@@ -699,7 +785,7 @@ const Checkout = () => {
                       <input
                         type="radio"
                         name="payment"
-                        checked={paymentMethod === "ONLINE"}
+                        checked={activePaymentMethod === "ONLINE"}
                         onChange={() => setPaymentMethod("ONLINE")}
                         className="mt-1 w-4 h-4 accent-[#D4AF37] cursor-pointer"
                       />
@@ -887,16 +973,16 @@ const Checkout = () => {
                 disabled={
                   loading ||
                   processingPayment ||
-                  (paymentMethod === "LUXERESIN_PAY" &&
+                  (activePaymentMethod === "LUXERESIN_PAY" &&
                     (!hasSufficientWalletBalance || wallet?.isFrozen))
                 }
                 className="w-full py-4 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-xs font-black uppercase tracking-[0.2em] rounded-sm shadow-[0_12px_30px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(255,255,255,0.65)] hover:shadow-[0_18px_40px_rgba(212,175,55,0.55)] hover:-translate-y-0.5 active:translate-y-0 transform transition-all duration-300 disabled:opacity-50 disabled:hover:translate-y-0 cursor-pointer"
               >
                 {loading || processingPayment
                   ? "Processing Secure Payment..."
-                  : paymentMethod === "LUXERESIN_PAY"
+                  : activePaymentMethod === "LUXERESIN_PAY"
                   ? `Pay ₹${total.toLocaleString("en-IN")} via LuxeResin Pay`
-                  : paymentMethod === "ONLINE"
+                  : activePaymentMethod === "ONLINE"
                   ? `Pay ₹${total.toLocaleString("en-IN")} Now`
                   : `Confirm COD Order — ₹${total.toLocaleString("en-IN")}`}
               </button>

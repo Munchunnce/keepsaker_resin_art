@@ -30,6 +30,7 @@ import {
 } from "../middlewares/walletRateLimiter.js";
 import { uploadReviewMedia } from "../middlewares/reviewUpload.js";
 import walletController from "../controllers/wallet/walletController.js";
+import storeSettingsController from '../controllers/settings/storeSettingsController.js';
 
 const router = express.Router();
 
@@ -194,5 +195,10 @@ router.post("/custom-art/:id/verify-payment", auth, walletSensitiveLimiter, cust
 router.post("/custom-art/:id/pay-wallet", auth, walletSensitiveLimiter, customArtController.payWithWallet);
 router.get("/admin/custom-art", auth, admin, customArtController.getAllRequests);
 router.put("/admin/custom-art/:id", auth, admin, customArtController.updateRequest);
+
+// COD Risk Guard Routes
+router.get('/store/cod-policy', auth, storeSettingsController.getCodPolicy);
+router.get('/admin/settings/cod', auth, admin, storeSettingsController.getAdminCodSettings);
+router.patch('/admin/settings/cod', auth, admin, storeSettingsController.updateCodSettings);
 
 export default router;
