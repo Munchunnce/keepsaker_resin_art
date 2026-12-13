@@ -39,6 +39,7 @@ import TermsAndConditions from './pages/legal/TermsAndConditions.jsx';
 import RefundPolicy from './pages/legal/RefundPolicy.jsx';
 import ShippingPolicy from './pages/legal/ShippingPolicy.jsx';
 import ContactUs from './pages/legal/ContactUs.jsx';
+import AdminCodSettings from './pages/admin/AdminCodSettings.jsx';
 
 // Har route change par page ko automatically top par scroll karega
 const ScrollToTop = () => {
@@ -125,6 +126,7 @@ function App() {
                     <Route element={<AdminLayout />}>
                         <Route path="/admin/dashboard" element={<AdminDashboard />} />
                         <Route path="/admin/orders" element={<AdminOrders />} />
+                        <Route path="/admin/cod-settings" element={<AdminCodSettings />} />
                         <Route path="/admin/products" element={<AdminProducts />} />
                         <Route path="/admin/products/new" element={<AdminProductForm />} />
                         <Route path="/admin/categories" element={<AdminCategories />} />

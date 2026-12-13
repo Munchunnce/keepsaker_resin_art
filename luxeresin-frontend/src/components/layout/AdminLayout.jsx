@@ -11,6 +11,7 @@ const AdminLayout = () => {
         { name: 'Coupons Forge', path: '/admin/coupons', icon: '🎟️' },
         { name: 'Vault Categories', path: '/admin/categories', icon: '🗂️' },
         { name: 'LuxeResin Pay', path: '/admin/wallets', icon: '🪙' },
+        { name: 'COD Risk Guard', path: '/admin/cod-settings', icon: '🛡️' }
     ];
 
     return (
