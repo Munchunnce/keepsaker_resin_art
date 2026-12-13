@@ -175,6 +175,7 @@ router.get("/order/my-orders", auth, orderController.myOrders);
 router.put("/order/cancel/:id", auth, walletSensitiveLimiter, orderController.cancelOrder);
 router.get("/order/all", auth, admin, orderController.allOrders);
 router.put("/order/:id/status", auth, admin, orderController.updateStatus);
+router.patch('/admin/orders/:id/shipment', auth, admin, orderController.updateShipment);
 
 // ==========================================
 // 11. REVIEW ROUTES

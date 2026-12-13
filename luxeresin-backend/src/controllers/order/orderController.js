@@ -1,9 +1,7 @@
 import mongoose from 'mongoose';
 import Joi from 'joi';
 import { Order, Cart, Product, Coupon, User, Counter, CheckoutDropoff } from '../../models/index.js';
-// import User from '../../models/User.js';
-// import Counter from '../../models/Counter.js';
-// import CheckoutDropoff from '../../models/CheckoutDropoff.js';
+import { resolveTrackingUrl } from '../../utils/courierTracking.js';
 import walletService from '../../services/walletService.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 import { reconcilePendingOnlineOrders } from '../payment/paymentController.js';
@@ -981,6 +979,171 @@ const orderController = {
                         : 'Order cancelled successfully.',
                 data: updatedOrder,
                 refundedAmountInRupees,
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+    // 6. UPDATE SHIPMENT / AWB TRACKING (Admin — Auto-Ship + Socket + Dispatch Email)
+    async updateShipment(req, res, next) {
+        try {
+            const { id } = req.params;
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                return next(CustomErrorHandler.badRequest('Invalid order ID format.'));
+            }
+
+            const shipmentSchema = Joi.object({
+                courierName: Joi.string().trim().min(2).max(60).required(),
+                awbNumber: Joi.string()
+                    .trim()
+                    .pattern(/^[A-Za-z0-9\-_]{5,50}$/)
+                    .required()
+                    .messages({
+                        'string.pattern.base':
+                            'AWB number must be 5-50 characters (letters, numbers, hyphen, or underscore only).',
+                    }),
+                trackingUrl: Joi.string()
+                    .trim()
+                    .uri({ scheme: ['https'] })
+                    .max(500)
+                    .allow('', null)
+                    .optional()
+                    .messages({
+                        'string.uriCustomScheme': 'Tracking URL must start with https://',
+                    }),
+                estimatedDelivery: Joi.date().iso().allow('', null).optional(),
+            });
+
+            const { error, value } = shipmentSchema.validate(req.body, {
+                stripUnknown: true,
+            });
+            if (error) return next(error);
+
+            const existingOrder = await Order.findById(id)
+                .select('orderStatus paymentMethod paymentStatus shipment shippingAddress user')
+                .lean()
+                .maxTimeMS(3000);
+
+            if (!existingOrder) {
+                return next(CustomErrorHandler.notFound('Order not found!'));
+            }
+
+            if (['CANCELLED', 'DELIVERED'].includes(existingOrder.orderStatus)) {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        `Cannot attach or update shipment on a ${existingOrder.orderStatus.toLowerCase()} order.`
+                    )
+                );
+            }
+
+            // Anti-Fraud Guard: Unpaid Razorpay order galti se ship hone se rokein
+            if (
+                existingOrder.paymentMethod === 'ONLINE' &&
+                existingOrder.paymentStatus !== 'COMPLETED'
+            ) {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        'Cannot ship an unpaid Online order. Wait for payment completion first.'
+                    )
+                );
+            }
+
+            let finalTrackingUrl = '';
+            try {
+                finalTrackingUrl = resolveTrackingUrl({
+                    courierName: value.courierName,
+                    awbNumber: value.awbNumber,
+                    customTrackingUrl: value.trackingUrl,
+                });
+            } catch (urlErr) {
+                return next(CustomErrorHandler.badRequest(urlErr.message));
+            }
+
+            const alreadyShipped = existingOrder.orderStatus === 'SHIPPED';
+            const shippedAt = existingOrder.shipment?.shippedAt || new Date();
+            const estimatedDelivery = value.estimatedDelivery
+                ? new Date(value.estimatedDelivery)
+                : existingOrder.shipment?.estimatedDelivery || null;
+
+            const updatedOrder = await Order.findByIdAndUpdate(
+                id,
+                {
+                    $set: {
+                        orderStatus: 'SHIPPED',
+                        'shipment.courierName': value.courierName,
+                        'shipment.awbNumber': value.awbNumber,
+                        'shipment.trackingUrl': finalTrackingUrl,
+                        'shipment.shippedAt': shippedAt,
+                        'shipment.estimatedDelivery': estimatedDelivery,
+                    },
+                },
+                { returnDocument: 'after', runValidators: true }
+            )
+                .populate('user', 'full_name name email')
+                .maxTimeMS(3000);
+
+            // PRIVATE SOCKET ROOMS ONLY (Customer App.jsx + AdminOrders dono auto-sync honge)
+            const io = req.app.get('io');
+            emitOrderPrivateUpdate(io, updatedOrder, 'order-status-updated');
+
+            // NON-BLOCKING CUSTOMER DISPATCH EMAIL (HTML-escaped)
+            const customerEmail = updatedOrder.user?.email;
+            if (customerEmail) {
+                const shortOrderId = updatedOrder._id.toString().slice(-6).toUpperCase();
+                const safeName = escapeHtml(
+                    updatedOrder.shippingAddress?.fullName ||
+                        updatedOrder.user?.full_name ||
+                        'Valued Collector'
+                );
+                const safeCourier = escapeHtml(updatedOrder.shipment?.courierName || '');
+                const safeAwb = escapeHtml(updatedOrder.shipment?.awbNumber || '');
+                const safeTrackUrl = escapeHtml(updatedOrder.shipment?.trackingUrl || '');
+                const formattedEta = estimatedDelivery
+                    ? new Date(estimatedDelivery).toLocaleDateString('en-IN', {
+                          day: 'numeric',
+                          month: 'short',
+                          year: 'numeric',
+                      })
+                    : '';
+
+                dispatchEmailAsync(
+                    {
+                        email: customerEmail,
+                        subject: sanitizeSubject(
+                            alreadyShipped
+                                ? `Tracking Updated for Order #${shortOrderId} — LuxeResin Art`
+                                : `Your LuxeResin Art Order #${shortOrderId} Has Shipped!`
+                        ),
+                        message: `
+                            <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; background: #0a0a0a; color: #e5e5e5; padding: 28px; border: 1px solid #D4AF37; border-radius: 10px;">
+                                <p style="color: #D4AF37; font-size: 11px; letter-spacing: 3px; text-transform: uppercase; margin: 0 0 8px;">LuxeResin Art Dispatch</p>
+                                <h2 style="color: #FCF6BA; margin: 0 0 16px;">${alreadyShipped ? 'Shipment Tracking Updated' : 'Your Masterpiece Is On Its Way!'}</h2>
+                                <p style="line-height: 1.6;">Hi ${safeName},</p>
+                                <p style="line-height: 1.6;">Your handcrafted resin artifact (Order <strong>#${shortOrderId}</strong>) has been carefully packed and dispatched via insured courier.</p>
+                                <div style="background: #141414; border: 1px solid #2a2a2a; padding: 16px; border-radius: 8px; margin: 20px 0;">
+                                    <p style="margin: 6px 0;"><strong>Courier Partner:</strong> ${safeCourier}</p>
+                                    <p style="margin: 6px 0;"><strong>AWB / Tracking No:</strong> ${safeAwb}</p>
+                                    ${formattedEta ? `<p style="margin: 6px 0;"><strong>Estimated Delivery:</strong> ${escapeHtml(formattedEta)}</p>` : ''}
+                                </div>
+                                ${
+                                    safeTrackUrl
+                                        ? `<div style="margin: 24px 0;"><a href="${safeTrackUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #D4AF37; color: #000; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 4px;">Track Your Package ↗</a></div>`
+                                        : ''
+                                }
+                                <p style="color: #888; font-size: 12px; margin-top: 24px;">Thank you for collecting with LuxeResin Art.</p>
+                            </div>
+                        `,
+                    },
+                    'Customer shipment dispatch'
+                );
+            }
+
+            return res.status(200).json({
+                success: true,
+                message: alreadyShipped
+                    ? 'Shipment tracking details updated.'
+                    : `Order marked as SHIPPED via ${updatedOrder.shipment.courierName} (AWB: ${updatedOrder.shipment.awbNumber}).`,
+                data: updatedOrder,
             });
         } catch (err) {
             return next(err);
