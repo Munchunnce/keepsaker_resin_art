@@ -57,6 +57,20 @@ const checkoutDropoffSchema = new mongoose.Schema(
             ref: 'Order',
             default: null
         },
+        phone: {
+            type: String,
+            trim: true,
+            maxLength: 15,
+            default: ''
+        },
+        adminContacted: {
+            type: Boolean,
+            default: false
+        },
+        adminContactedAt: {
+            type: Date,
+            default: null
+        },
         createdAt: {
             type: Date,
             default: Date.now
@@ -89,14 +103,28 @@ checkoutDropoffSchema.statics.logDropoffSafe = async function ({
     paymentMethod,
     cartTotal,
     itemCount,
-    failureReason = ''
+    failureReason = '',
+    phone = ''
 }) {
     const cleanReason = String(failureReason || '')
         .replace(/[\r\n\t]+/g, ' ')
         .trim()
         .slice(0, 250);
 
+    const cleanPhone = String(phone || '').replace(/\D/g, '').slice(0, 10);
     const windowStart = new Date(Date.now() - DEDUPE_WINDOW_MS);
+
+    const setPayload = {
+        paymentMethod,
+        cartTotal: Math.max(0, Number(cartTotal) || 0),
+        itemCount: Math.max(1, Math.min(500, Number(itemCount) || 1)),
+        failureReason: cleanReason,
+        createdAt: new Date()
+    };
+
+    if (cleanPhone.length === 10) {
+        setPayload.phone = cleanPhone;
+    }
 
     return this.findOneAndUpdate(
         {
@@ -106,13 +134,7 @@ checkoutDropoffSchema.statics.logDropoffSafe = async function ({
             createdAt: { $gte: windowStart }
         },
         {
-            $set: {
-                paymentMethod,
-                cartTotal: Math.max(0, Number(cartTotal) || 0),
-                itemCount: Math.max(1, Math.min(500, Number(itemCount) || 1)),
-                failureReason: cleanReason,
-                createdAt: new Date()
-            },
+            $set: setPayload,
             $inc: { attemptCount: 1 },
             $setOnInsert: {
                 user: userId,

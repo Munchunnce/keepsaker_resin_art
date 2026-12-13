@@ -40,6 +40,7 @@ import RefundPolicy from './pages/legal/RefundPolicy.jsx';
 import ShippingPolicy from './pages/legal/ShippingPolicy.jsx';
 import ContactUs from './pages/legal/ContactUs.jsx';
 import AdminCodSettings from './pages/admin/AdminCodSettings.jsx';
+import AdminDropoffRadar from './pages/admin/AdminDropoffRadar.jsx';
 
 // Har route change par page ko automatically top par scroll karega
 const ScrollToTop = () => {
@@ -133,6 +134,7 @@ function App() {
                         <Route path="/admin/coupons" element={<AdminCoupons />} />
                         <Route path="/admin/custom-requests" element={<AdminCustomRequests />} />
                         <Route path="/admin/wallets" element={<AdminWallets />} />
+                        <Route path="/admin/dropoff-radar" element={<AdminDropoffRadar />} />
                     </Route>
                 </Route>
 

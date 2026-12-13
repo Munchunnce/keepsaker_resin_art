@@ -17,7 +17,8 @@ import {
     paymentController,
     walletController,
     storeSettingsController,
-    invoiceController
+    invoiceController,
+    dropoffController
 } from "../controllers/index.js";
 import auth from "../middlewares/auth.js";
 import admin from "../middlewares/admin.js";
@@ -209,5 +210,10 @@ router.put("/admin/custom-art/:id", auth, admin, customArtController.updateReque
 router.get('/store/cod-policy', auth, storeSettingsController.getCodPolicy);
 router.get('/admin/settings/cod', auth, admin, storeSettingsController.getAdminCodSettings);
 router.patch('/admin/settings/cod', auth, admin, storeSettingsController.updateCodSettings);
+
+// Checkout Drop-off Radar Routes
+router.post('/checkout/dropoff', auth, dropoffController.logDropoff);
+router.get('/admin/dropoffs', auth, admin, dropoffController.getAdminDropoffs);
+router.patch('/admin/dropoffs/:id/contacted', auth, admin, dropoffController.toggleContacted);
 
 export default router;

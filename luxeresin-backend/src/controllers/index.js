@@ -33,3 +33,6 @@ export { default as storeSettingsController } from './settings/storeSettingsCont
 
 // --- invoice Controller ---
 export { default as invoiceController } from './order/invoiceController.js';
+
+// --- Checkout Drop-off Radar Controller ---
+export { default as dropoffController } from './order/dropoffController.js';

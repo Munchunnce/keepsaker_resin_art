@@ -251,6 +251,26 @@ const Checkout = () => {
     state: formData.state.trim(),
   });
 
+  // Silent fire-and-forget telemetry for Admin Drop-off Radar
+  const reportCheckoutDropoff = ({
+    stage,
+    method = activePaymentMethod,
+    reason = "",
+    phone = formData.phone,
+  }) => {
+    const cleanPhone = String(phone || "").replace(/\D/g, "").slice(0, 10);
+    axiosInstance
+      .post("/checkout/dropoff", {
+        stage,
+        paymentMethod: method,
+        cartTotal: total,
+        itemCount: items.length,
+        failureReason: String(reason || "").slice(0, 280),
+        ...(cleanPhone.length === 10 ? { phone: cleanPhone } : {}),
+      })
+      .catch(() => {});
+  };
+
   // LUXERESIN PAY — 6-DIGIT PIN AUTHORIZATION CALLBACK
   const handleWalletCheckoutConfirm = async (walletPin) => {
     const cleanAddress = pendingAddressRef.current || getSanitizedAddress();
@@ -321,6 +341,12 @@ const Checkout = () => {
         return;
       }
       if (!hasSufficientWalletBalance) {
+        reportCheckoutDropoff({
+          stage: "WALLET_INSUFFICIENT",
+          method: "LUXERESIN_PAY",
+          reason: `Wallet balance ₹${walletBalance} < order total ₹${total}`,
+          phone: cleanAddress.phone,
+        });
         toast.error(
           "Insufficient LuxeResin Pay balance. Please add money first."
         );
@@ -429,6 +455,12 @@ const Checkout = () => {
         },
         modal: {
           ondismiss: function () {
+            reportCheckoutDropoff({
+              stage: "RAZORPAY_DISMISSED",
+              method: "ONLINE",
+              reason: "Customer closed Razorpay payment popup before completing payment",
+              phone: cleanAddress.phone,
+            });
             toast.error("Payment window closed.");
             setProcessingPayment(false);
           },
@@ -446,6 +478,12 @@ const Checkout = () => {
       const rzpWindow = new window.Razorpay(options);
       rzpWindow.on("payment.failed", function (response) {
         console.error("Payment Failed Reason:", response?.error?.description);
+        reportCheckoutDropoff({
+          stage: "PAYMENT_FAILED",
+          method: "ONLINE",
+          reason: response?.error?.description || "Razorpay payment failed",
+          phone: cleanAddress.phone,
+        });
         toast.error(
           response?.error?.description || "Payment Failed or Cancelled!"
         );

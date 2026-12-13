@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
-import { Order, Cart, Coupon } from '../../models/index.js';
+import { Order, Cart, Coupon, CheckoutDropoff } from '../../models/index.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 import sendEmail from '../../utils/sendEmail.js';
 
@@ -122,6 +122,13 @@ export const finalizeStandardOrderPayment = async ({
 
     if (alreadyProcessed) {
         return { alreadyProcessed: true, order: populatedOrder };
+    }
+
+    // (Frontend Verify + Webhook + Auto-Reconcile teeno cover honge)
+    const recoveredUserId =
+        populatedOrder?.user?._id || populatedOrder?.user || preCheck.user;
+    if (recoveredUserId && populatedOrder?._id) {
+        CheckoutDropoff.markUserRecovered(recoveredUserId, populatedOrder._id).catch(() => {});
     }
 
     // PRIVATE SOCKET ROOMS ONLY (Zero global PII broadcast)
