@@ -11,9 +11,16 @@ import { Link, useNavigate } from 'react-router-dom';
 import axiosInstance from '../services/axiosInstance';
 import WalletPinModal from '../components/wallet/WalletPinModal';
 import toast from 'react-hot-toast';
-// import { io } from 'socket.io-client';
 import { createAuthenticatedSocket } from '../utils/socket';
 import { loadRazorpayScript } from '../utils/loadRazorpay';
+
+// STANDARD ORDER LIVE STEPS
+const STANDARD_STEPS = [
+    { key: 'PLACED', label: 'Placed', icon: '✓' },
+    { key: 'PROCESSING', label: 'Crafting', icon: '🎨' },
+    { key: 'SHIPPED', label: 'Shipped', icon: '🚚' },
+    { key: 'DELIVERED', label: 'Delivered', icon: '✨' }
+];
 
 // BESPOKE PROGRESS STEPS (100% Prepaid Flow)
 const BESPOKE_STEPS = [
@@ -28,6 +35,26 @@ const getErrorMessage = (err, fallback) =>
         ? err
         : err?.response?.data?.message || err?.message || fallback;
 
+// Defense-in-depth XSS guard for external courier links
+const isSafeHttpsUrl = (url = '') => {
+    try {
+        const parsed = new URL(String(url).trim());
+        return parsed.protocol === 'https:';
+    } catch {
+        return false;
+    }
+};
+
+const formatShortDate = (value) => {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric'
+    });
+};
 
 const getOrderStatusBadge = (status) => {
     switch (status) {
@@ -104,6 +131,16 @@ const MyOrders = () => {
             setWallet(null);
         } finally {
             setWalletLoading(false);
+        }
+    };
+
+    const handleCopyAwb = async (awbNumber) => {
+        if (!awbNumber) return;
+        try {
+            await navigator.clipboard.writeText(awbNumber);
+            toast.success('Tracking number copied! 📋');
+        } catch {
+            toast.error('Unable to copy tracking number.');
         }
     };
 
@@ -386,6 +423,9 @@ const MyOrders = () => {
         return BESPOKE_STEPS.findIndex((s) => s.key === status);
     };
 
+    const getStandardStepIndex = (status) =>
+        STANDARD_STEPS.findIndex((s) => s.key === status);
+
     const safeOrders = Array.isArray(myOrders) ? myOrders : [];
     const safeRequests = Array.isArray(myRequests) ? myRequests : [];
 
@@ -414,13 +454,13 @@ const MyOrders = () => {
                 <div className="flex flex-col md:flex-row items-start md:items-end justify-between mb-12 border-b border-white/10 pb-8 gap-6">
                     <div>
                         <p className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.4em] mb-2">
-                            Private Ledger & Live Tracking
+                            Private Ledger &amp; Live Tracking
                         </p>
                         <h1 className="text-4xl md:text-5xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] tracking-tight drop-shadow-[0_6px_20px_rgba(212,175,55,0.22)]">
                             Your Vault
                         </h1>
                         <p className="text-xs font-bold text-gray-500 uppercase tracking-[0.2em] mt-2">
-                            Manage Standard Orders & Bespoke Commissions
+                            Manage Standard Orders &amp; Bespoke Commissions
                         </p>
                     </div>
 
@@ -488,6 +528,12 @@ const MyOrders = () => {
                                 const isPaid = order.paymentStatus === 'COMPLETED';
                                 const isRefundedToWallet = order.refundStatus === 'REFUNDED_TO_WALLET';
                                 const txnRef = order.utrNumber || order.transactionId;
+                                const standardStepIdx = getStandardStepIndex(status);
+                                const shipment = order.shipment || {};
+                                const hasShipment = Boolean(shipment.awbNumber) && status !== 'CANCELLED';
+                                const safeTrackingUrl = isSafeHttpsUrl(shipment.trackingUrl)
+                                    ? shipment.trackingUrl
+                                    : '';
 
                                 return (
                                     <div
@@ -503,6 +549,11 @@ const MyOrders = () => {
                                                     <p className="text-lg font-black text-white tracking-wider font-mono">
                                                         #{order._id?.slice(-8).toUpperCase()}
                                                     </p>
+                                                    {order.invoiceNumber && (
+                                                        <span className="px-2.5 py-1 text-[9px] font-mono font-bold uppercase tracking-wider rounded-sm bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#FCF6BA]">
+                                                            {order.invoiceNumber}
+                                                        </span>
+                                                    )}
                                                     <span className="px-2.5 py-1 text-[9px] font-black uppercase tracking-widest rounded-sm bg-white/5 border border-white/10 text-gray-300">
                                                         {order.paymentMethod || 'COD'} • {order.paymentStatus || 'PENDING'}
                                                     </span>
@@ -533,6 +584,120 @@ const MyOrders = () => {
                                                 </span>
                                             </div>
                                         </div>
+
+                                        {/* LIVE ORDER PROGRESS STEPPER (Hidden on CANCELLED) */}
+                                        {standardStepIdx !== -1 && (
+                                            <div className="mb-7 bg-[#050505] px-4 sm:px-7 py-5 rounded-xl border border-white/10">
+                                                <div className="relative px-2 sm:px-6">
+                                                    <div className="absolute top-4 left-6 right-6 sm:left-10 sm:right-10 h-0.5 bg-white/10 rounded-full z-0">
+                                                        <div
+                                                            className="h-full bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] rounded-full transition-all duration-700 ease-out shadow-[0_0_12px_rgba(212,175,55,0.6)]"
+                                                            style={{
+                                                                width: `${(standardStepIdx / (STANDARD_STEPS.length - 1)) * 100}%`
+                                                            }}
+                                                        />
+                                                    </div>
+
+                                                    <div className="relative z-10 flex justify-between items-start">
+                                                        {STANDARD_STEPS.map((step, idx) => {
+                                                            const isDone = idx <= standardStepIdx;
+                                                            const isCurrent = idx === standardStepIdx;
+                                                            return (
+                                                                <div
+                                                                    key={step.key}
+                                                                    className="flex flex-col items-center text-center w-16 sm:w-24"
+                                                                >
+                                                                    <div
+                                                                        className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-xs sm:text-sm font-black transition-all duration-500 ${
+                                                                            isDone
+                                                                                ? 'bg-gradient-to-br from-[#FCF6BA] via-[#D4AF37] to-[#8C6A1A] text-black shadow-[0_0_16px_rgba(212,175,55,0.5)]'
+                                                                                : 'bg-[#121212] text-gray-500 border border-white/10'
+                                                                        } ${isCurrent ? 'ring-4 ring-[#D4AF37]/25 scale-105' : ''}`}
+                                                                    >
+                                                                        {step.icon}
+                                                                    </div>
+                                                                    <span
+                                                                        className={`text-[9px] font-black uppercase tracking-wider mt-2 ${
+                                                                            isDone ? 'text-[#FCF6BA]' : 'text-gray-500'
+                                                                        }`}
+                                                                    >
+                                                                        {step.label}
+                                                                    </span>
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {/* LIVE COURIER & AWB TRACKING PANEL */}
+                                        {hasShipment && (
+                                            <div className="mb-7 p-4 sm:p-5 rounded-xl bg-gradient-to-r from-[#0b1320] via-[#0a0f18] to-[#080a0f] border border-sky-500/30 shadow-[0_10px_30px_rgba(14,165,233,0.08)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                                <div className="space-y-1.5 min-w-0">
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <span className="text-[10px] font-black uppercase tracking-[0.25em] text-sky-400">
+                                                            🚚 Insured Courier Dispatch
+                                                        </span>
+                                                        <span className="px-2 py-0.5 text-[10px] font-black uppercase tracking-wider rounded bg-sky-500/15 border border-sky-500/30 text-sky-200">
+                                                            {shipment.courierName}
+                                                        </span>
+                                                    </div>
+
+                                                    <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+                                                        <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">
+                                                            AWB:
+                                                        </span>
+                                                        <span className="text-sm font-mono font-bold text-white tracking-wide break-all">
+                                                            {shipment.awbNumber}
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleCopyAwb(shipment.awbNumber)}
+                                                            className="px-2 py-0.5 text-[9px] font-black uppercase tracking-widest rounded bg-white/5 hover:bg-[#D4AF37]/20 text-gray-300 hover:text-[#FCF6BA] border border-white/10 hover:border-[#D4AF37]/40 transition-colors cursor-pointer"
+                                                        >
+                                                            Copy
+                                                        </button>
+                                                    </div>
+
+                                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-400 pt-0.5">
+                                                        {shipment.shippedAt && (
+                                                            <span>
+                                                                Dispatched:{' '}
+                                                                <strong className="text-gray-200">
+                                                                    {formatShortDate(shipment.shippedAt)}
+                                                                </strong>
+                                                            </span>
+                                                        )}
+                                                        {shipment.deliveredAt ? (
+                                                            <span className="text-emerald-400 font-bold">
+                                                                ✓ Delivered on {formatShortDate(shipment.deliveredAt)}
+                                                            </span>
+                                                        ) : (
+                                                            shipment.estimatedDelivery && (
+                                                                <span>
+                                                                    Est. Delivery:{' '}
+                                                                    <strong className="text-[#FCF6BA]">
+                                                                        {formatShortDate(shipment.estimatedDelivery)}
+                                                                    </strong>
+                                                                </span>
+                                                            )
+                                                        )}
+                                                    </div>
+                                                </div>
+
+                                                {safeTrackingUrl && (
+                                                    <a
+                                                        href={safeTrackingUrl}
+                                                        target="_blank"
+                                                        rel="noopener noreferrer"
+                                                        className="shrink-0 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-sm bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-[11px] font-black uppercase tracking-[0.18em] shadow-[0_8px_24px_rgba(212,175,55,0.3)] hover:-translate-y-0.5 transition-all"
+                                                    >
+                                                        Track Package <span>↗</span>
+                                                    </a>
+                                                )}
+                                            </div>
+                                        )}
 
                                         <div className="space-y-4">
                                             {order.orderItems?.map((item, idx) => (
@@ -594,11 +759,7 @@ const MyOrders = () => {
                                                         Date of Purchase
                                                     </p>
                                                     <p className="text-sm font-bold text-gray-200">
-                                                        {new Date(order.createdAt).toLocaleDateString('en-IN', {
-                                                            day: '2-digit',
-                                                            month: 'short',
-                                                            year: 'numeric'
-                                                        })}
+                                                        {formatShortDate(order.createdAt)}
                                                     </p>
                                                 </div>
 
@@ -716,7 +877,7 @@ const MyOrders = () => {
                                                     {req.theme}
                                                 </p>
                                                 <p className="text-xs text-gray-500 font-bold mt-1">
-                                                    Requested: {new Date(req.createdAt).toLocaleDateString('en-IN')}
+                                                    Requested: {formatShortDate(req.createdAt)}
                                                 </p>
                                             </div>
 
@@ -766,7 +927,7 @@ const MyOrders = () => {
                                                                 ✨ Studio Update / Tracking Info
                                                             </p>
                                                             <p className="text-xs font-medium text-gray-200 leading-relaxed">
-                                                                "{req.adminNotes}"
+                                                                &quot;{req.adminNotes}&quot;
                                                             </p>
                                                         </div>
                                                     )}
@@ -1078,7 +1239,7 @@ const MyOrders = () => {
                                             </span>
                                         </div>
                                         <div className="flex justify-between text-xs text-gray-400">
-                                            <span>Insured Packaging & Delivery</span>
+                                            <span>Insured Packaging &amp; Delivery</span>
                                             <span className="font-bold text-emerald-400">Included</span>
                                         </div>
                                         <div className="border-t border-white/10 pt-2 flex justify-between items-center">
@@ -1158,7 +1319,7 @@ const MyOrders = () => {
                                                     Razorpay (UPI / Cards / Netbanking)
                                                 </p>
                                                 <p className="text-[11px] text-gray-400 mt-0.5">
-                                                    PhonePe, Google Pay, Paytm & Cards
+                                                    PhonePe, Google Pay, Paytm &amp; Cards
                                                 </p>
                                             </div>
                                         </label>
