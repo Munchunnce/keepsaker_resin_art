@@ -9,3 +9,6 @@ export { default as Coupon } from './coupon.js';
 export { default as CustomArtRequest } from './customArtRequest.js';
 export { default as Wallet } from './wallet.js';
 export { default as WalletTransaction } from './walletTransaction.js';
+export { default as StoreSettings } from './StoreSettings.js';
+export { default as Counter } from './Counter.js';
+export { default as CheckoutDropoff } from './CheckoutDropoff.js';

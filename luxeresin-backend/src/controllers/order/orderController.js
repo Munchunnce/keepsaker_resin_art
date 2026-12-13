@@ -1,9 +1,13 @@
 import mongoose from 'mongoose';
 import Joi from 'joi';
-import { Order, Cart, Product, Coupon } from '../../models/index.js';
+import { Order, Cart, Product, Coupon, User, Counter, CheckoutDropoff } from '../../models/index.js';
+// import User from '../../models/User.js';
+// import Counter from '../../models/Counter.js';
+// import CheckoutDropoff from '../../models/CheckoutDropoff.js';
 import walletService from '../../services/walletService.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 import { reconcilePendingOnlineOrders } from '../payment/paymentController.js';
+import { evaluateCodEligibility } from '../../utils/codRiskGuard.js';
 import sendEmail from '../../utils/sendEmail.js';
 
 // Allowed Order State-Machine Transitions (Admin panel accidental rollback guard)
@@ -61,12 +65,105 @@ const emitOrderPrivateUpdate = (io, orderDoc, eventName = 'order-status-updated'
     }
 };
 
+// DSA Optimization: Single $in batch query + O(1) Map lookup (eliminates N+1 DB calls)
+const buildOrderItemsFromCart = async (cartItems, session = null) => {
+    const productIds = [...new Set(cartItems.map((item) => item.product.toString()))];
+
+    const productQuery = Product.find({ _id: { $in: productIds } })
+        .select('name images basePrice discountPrice sizes addons isActive inStock')
+        .lean()
+        .maxTimeMS(3000);
+
+    if (session) {
+        productQuery.session(session);
+    }
+
+    const products = await productQuery;
+    const productMap = new Map(products.map((p) => [p._id.toString(), p]));
+
+    let itemsTotal = 0;
+    const orderItems = [];
+
+    for (const item of cartItems) {
+        const product = productMap.get(item.product.toString());
+
+        if (!product || !product.isActive || !product.inStock) {
+            throw CustomErrorHandler.badRequest(
+                `Sorry, ${product ? product.name : 'an item'} is out of stock or unavailable.`
+            );
+        }
+
+        const basePrice = Number(product.basePrice) || 0;
+        const discountPrice = Number(product.discountPrice) || 0;
+        const itemBasePrice =
+            discountPrice > 0 && discountPrice < basePrice ? discountPrice : basePrice;
+
+        let extraSizePrice = 0;
+        let extraAddonsPrice = 0;
+
+        if (item.selectedSize && Array.isArray(product.sizes)) {
+            const sizeObj = product.sizes.find((s) => s.sizeLabel === item.selectedSize);
+            if (sizeObj) extraSizePrice = Number(sizeObj.priceModifier) || 0;
+        }
+
+        if (
+            Array.isArray(item.selectedAddons) &&
+            item.selectedAddons.length > 0 &&
+            Array.isArray(product.addons)
+        ) {
+            const addonMap = new Map(
+                product.addons.map((a) => [a.addonName, Number(a.extraPrice) || 0])
+            );
+            for (const addonEntry of item.selectedAddons) {
+                const addonName =
+                    typeof addonEntry === 'string' ? addonEntry : addonEntry?.addonName;
+                if (addonName && addonMap.has(addonName)) {
+                    extraAddonsPrice += addonMap.get(addonName);
+                }
+            }
+        }
+
+        const unitPrice = itemBasePrice + extraSizePrice + extraAddonsPrice;
+        const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+        const itemFinalPrice = unitPrice * qty;
+        itemsTotal += itemFinalPrice;
+
+        orderItems.push({
+            productId: product._id,
+            name: product.name,
+            image: product.images?.[0] || '',
+            priceAtPurchase: unitPrice,
+            quantity: qty,
+            selectedSize: item.selectedSize,
+            selectedColor: item.selectedColor,
+            selectedAddons: item.selectedAddons,
+            itemFinalPrice,
+        });
+    }
+
+    return { itemsTotal, orderItems };
+};
+
+const computeCouponDiscount = (coupon, itemsTotal) => {
+    if (!coupon) return 0;
+    if (coupon.discountType === 'FLAT') {
+        return Math.max(0, Math.min(coupon.discountValue, itemsTotal));
+    }
+    if (coupon.discountType === 'PERCENTAGE') {
+        return Math.max(
+            0,
+            Math.min(Math.round((itemsTotal * coupon.discountValue) / 100), itemsTotal)
+        );
+    }
+    return 0;
+};
+
 const orderController = {
     async placeOrder(req, res, next) {
-        // 1. Strict Validation (COD, ONLINE & LUXERESIN_PAY)
+        // 1. Strict Validation (Synced with Order.js schema limits)
         const checkoutSchema = Joi.object({
             shippingAddress: Joi.object({
-                fullName: Joi.string().trim().max(120).required(),
+                fullName: Joi.string().trim().max(80).required(),
                 phone: Joi.string()
                     .regex(/^[0-9]{10}$/)
                     .required()
@@ -74,9 +171,9 @@ const orderController = {
                 pincode: Joi.string()
                     .regex(/^[0-9]{6}$/)
                     .required(),
-                streetAddress: Joi.string().trim().max(300).required(),
-                city: Joi.string().trim().max(100).required(),
-                state: Joi.string().trim().max(100).required(),
+                streetAddress: Joi.string().trim().max(200).required(),
+                city: Joi.string().trim().max(60).required(),
+                state: Joi.string().trim().max(60).required(),
             }).required(),
             paymentMethod: Joi.string().valid('COD', 'ONLINE', 'LUXERESIN_PAY').required(),
             couponCode: Joi.string().trim().uppercase().allow(null, '').optional(),
@@ -118,7 +215,8 @@ const orderController = {
                 const existingOrder = await Order.findOne({
                     idempotencyKey,
                     user: req.user._id,
-                });
+                }).lean();
+
                 if (existingOrder) {
                     const currentWallet = await walletService.getOrCreateWallet(req.user._id);
                     return res.status(200).json({
@@ -144,67 +242,10 @@ const orderController = {
                             throw CustomErrorHandler.badRequest('Your cart is empty!');
                         }
 
-                        let itemsTotal = 0;
-                        const orderItems = [];
-
-                        for (const item of cart.items) {
-                            const product = await Product.findById(item.product).session(session);
-
-                            if (!product || !product.isActive || !product.inStock) {
-                                throw CustomErrorHandler.badRequest(
-                                    `Sorry, ${product ? product.name : 'an item'} is out of stock or unavailable.`
-                                );
-                            }
-
-                            const basePrice = Number(product.basePrice) || 0;
-                            const discountPrice = Number(product.discountPrice) || 0;
-                            const itemBasePrice =
-                                discountPrice > 0 && discountPrice < basePrice ? discountPrice : basePrice;
-
-                            let extraSizePrice = 0;
-                            let extraAddonsPrice = 0;
-
-                            if (item.selectedSize && Array.isArray(product.sizes)) {
-                                const sizeObj = product.sizes.find(
-                                    (s) => s.sizeLabel === item.selectedSize
-                                );
-                                if (sizeObj) extraSizePrice = Number(sizeObj.priceModifier) || 0;
-                            }
-
-                            if (
-                                Array.isArray(item.selectedAddons) &&
-                                item.selectedAddons.length > 0 &&
-                                Array.isArray(product.addons)
-                            ) {
-                                for (const addonEntry of item.selectedAddons) {
-                                    const addonName =
-                                        typeof addonEntry === 'string'
-                                            ? addonEntry
-                                            : addonEntry?.addonName;
-                                    const addonObj = product.addons.find(
-                                        (a) => a.addonName === addonName
-                                    );
-                                    if (addonObj) extraAddonsPrice += Number(addonObj.extraPrice) || 0;
-                                }
-                            }
-
-                            const unitPrice = itemBasePrice + extraSizePrice + extraAddonsPrice;
-                            const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-                            const itemFinalPrice = unitPrice * qty;
-                            itemsTotal += itemFinalPrice;
-
-                            orderItems.push({
-                                productId: product._id,
-                                name: product.name,
-                                image: product.images?.[0] || '',
-                                priceAtPurchase: unitPrice,
-                                quantity: qty,
-                                selectedSize: item.selectedSize,
-                                selectedColor: item.selectedColor,
-                                selectedAddons: item.selectedAddons,
-                                itemFinalPrice,
-                            });
-                        }
+                        const { itemsTotal, orderItems } = await buildOrderItemsFromCart(
+                            cart.items,
+                            session
+                        );
 
                         let discountAmount = 0;
                         let appliedCouponCode = null;
@@ -238,18 +279,7 @@ const orderController = {
                                 );
                             }
 
-                            if (coupon.discountType === 'FLAT') {
-                                discountAmount = Math.max(0, Math.min(coupon.discountValue, itemsTotal));
-                            } else if (coupon.discountType === 'PERCENTAGE') {
-                                discountAmount = Math.max(
-                                    0,
-                                    Math.min(
-                                        Math.round((itemsTotal * coupon.discountValue) / 100),
-                                        itemsTotal
-                                    )
-                                );
-                            }
-
+                            discountAmount = computeCouponDiscount(coupon, itemsTotal);
                             appliedCouponCode = coupon.code;
                         }
 
@@ -282,6 +312,9 @@ const orderController = {
                         updatedWallet = debitResult.wallet;
                         const walletRef = `LRPAY_${debitResult.transaction._id.toString().slice(-8).toUpperCase()}`;
 
+                        // Debit pass hone ke baad atomic IST sequential invoice number generate karein
+                        const invoiceNumber = await Counter.getNextInvoiceNumber({ session });
+
                         const [orderDoc] = await Order.create(
                             [
                                 {
@@ -301,6 +334,8 @@ const orderController = {
                                     utrNumber: walletRef,
                                     walletTransactionId: debitResult.transaction._id,
                                     idempotencyKey,
+                                    invoiceNumber,
+                                    invoiceGeneratedAt: new Date(),
                                     orderStatus: 'PLACED',
                                 },
                             ],
@@ -313,6 +348,9 @@ const orderController = {
                 } finally {
                     await session.endSession();
                 }
+
+                // Non-blocking drop-off recovery update
+                CheckoutDropoff.markUserRecovered(req.user._id, savedOrder._id).catch(() => {});
 
                 // PRIVATE SOCKET ROOMS ONLY
                 const io = req.app.get('io');
@@ -342,6 +380,7 @@ const orderController = {
                             message: `
                                 <div style="font-family: Arial, sans-serif; padding: 20px; border: 2px solid #D4AF37;">
                                     <h2 style="color: #D4AF37;">New Prepaid Order via LuxeResin Pay ⚡</h2>
+                                    <p><strong>Invoice No:</strong> ${escapeHtml(savedOrder.invoiceNumber || '')}</p>
                                     <p><strong>Order ID:</strong> ${savedOrder._id}</p>
                                     <p><strong>Amount Paid:</strong> ₹${savedOrder.finalTotal.toLocaleString('en-IN')} (100% Prepaid)</p>
                                     <p><strong>Wallet Ref:</strong> ${escapeHtml(savedOrder.utrNumber)}</p>
@@ -366,7 +405,9 @@ const orderController = {
             // BRANCH B: COD & ONLINE FLOW
             // ==========================================================
             if (value.paymentMethod === 'ONLINE' && value.utrNumber) {
-                const existingOrderWithUtr = await Order.findOne({ utrNumber: value.utrNumber });
+                const existingOrderWithUtr = await Order.findOne({ utrNumber: value.utrNumber })
+                    .select('_id')
+                    .lean();
                 if (existingOrderWithUtr) {
                     return next(
                         CustomErrorHandler.badRequest(
@@ -376,75 +417,19 @@ const orderController = {
                 }
             }
 
-            const cart = await Cart.findOne({ user: req.user._id });
+            const cart = await Cart.findOne({ user: req.user._id }).lean();
             if (!cart || cart.items.length === 0) {
                 return next(CustomErrorHandler.badRequest('Your cart is empty!'));
             }
 
-            let itemsTotal = 0;
-            const orderItems = [];
+            const { itemsTotal, orderItems } = await buildOrderItemsFromCart(cart.items);
 
-            for (const item of cart.items) {
-                const product = await Product.findById(item.product);
-
-                if (!product || !product.isActive || !product.inStock) {
-                    return next(
-                        CustomErrorHandler.badRequest(
-                            `Sorry, ${product ? product.name : 'an item'} is out of stock or unavailable.`
-                        )
-                    );
-                }
-
-                const basePrice = Number(product.basePrice) || 0;
-                const discountPrice = Number(product.discountPrice) || 0;
-                const itemBasePrice =
-                    discountPrice > 0 && discountPrice < basePrice ? discountPrice : basePrice;
-
-                let extraSizePrice = 0;
-                let extraAddonsPrice = 0;
-
-                if (item.selectedSize && Array.isArray(product.sizes)) {
-                    const sizeObj = product.sizes.find((s) => s.sizeLabel === item.selectedSize);
-                    if (sizeObj) extraSizePrice = Number(sizeObj.priceModifier) || 0;
-                }
-
-                if (
-                    Array.isArray(item.selectedAddons) &&
-                    item.selectedAddons.length > 0 &&
-                    Array.isArray(product.addons)
-                ) {
-                    for (const addonEntry of item.selectedAddons) {
-                        const addonName =
-                            typeof addonEntry === 'string' ? addonEntry : addonEntry?.addonName;
-                        const addonObj = product.addons.find((a) => a.addonName === addonName);
-                        if (addonObj) extraAddonsPrice += Number(addonObj.extraPrice) || 0;
-                    }
-                }
-
-                const unitPrice = itemBasePrice + extraSizePrice + extraAddonsPrice;
-                const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-                const itemFinalPrice = unitPrice * qty;
-                itemsTotal += itemFinalPrice;
-
-                orderItems.push({
-                    productId: product._id,
-                    name: product.name,
-                    image: product.images?.[0] || '',
-                    priceAtPurchase: unitPrice,
-                    quantity: qty,
-                    selectedSize: item.selectedSize,
-                    selectedColor: item.selectedColor,
-                    selectedAddons: item.selectedAddons,
-                    itemFinalPrice,
-                });
-            }
-
+            // Step 1: Coupon READ-ONLY validate karein (claim COD Guard pass hone ke BAAD hoga)
             let discountAmount = 0;
             let validCoupon = null;
-            let codCouponClaimed = false;
 
             if (value.couponCode) {
-                const coupon = await Coupon.findOne({ code: value.couponCode });
+                const coupon = await Coupon.findOne({ code: value.couponCode }).lean();
 
                 if (!coupon || !coupon.isActive || new Date(coupon.expiryDate) < new Date()) {
                     return next(CustomErrorHandler.badRequest('Applied coupon is invalid or expired.'));
@@ -458,10 +443,64 @@ const orderController = {
                     );
                 }
 
-                if (value.paymentMethod === 'COD') {
-                    // Atomic claim taaki concurrent COD clicks par 1-time coupon 2 baar use na ho
+                const alreadyUsed = coupon.usedBy?.some(
+                    (userId) => userId.toString() === req.user._id.toString()
+                );
+                if (alreadyUsed) {
+                    return next(
+                        CustomErrorHandler.badRequest('You have already used this coupon code once!')
+                    );
+                }
+
+                discountAmount = computeCouponDiscount(coupon, itemsTotal);
+                validCoupon = coupon;
+            }
+
+            const finalSubtotal = Math.max(0, itemsTotal - discountAmount);
+            const shippingCharge = finalSubtotal >= 5000 || finalSubtotal === 0 ? 0 : 250;
+            const taxAmount = 0;
+            const finalTotal = finalSubtotal + shippingCharge + taxAmount;
+
+            // Step 2: BACKEND COD RISK GUARD (Coupon claim hone se PEHLE — zero coupon burn)
+            let codCouponClaimed = false;
+            let invoiceNumber;
+            let invoiceGeneratedAt = null;
+
+            if (value.paymentMethod === 'COD') {
+                const freshUser = await User.findById(req.user._id)
+                    .select('_id rtoCount codBlocked')
+                    .lean()
+                    .maxTimeMS(2500);
+
+                const codCheck = await evaluateCodEligibility({
+                    user: freshUser,
+                    totalAmount: finalTotal,
+                    pincode: value.shippingAddress.pincode,
+                    OrderModel: Order,
+                });
+
+                if (!codCheck.allowed) {
+                    // Non-blocking drop-off analytics log for CEO Radar
+                    CheckoutDropoff.logDropoffSafe({
+                        userId: req.user._id,
+                        stage: 'COD_BLOCKED',
+                        paymentMethod: 'COD',
+                        cartTotal: finalTotal,
+                        itemCount: orderItems.length,
+                        failureReason: codCheck.reason,
+                    }).catch(() => {});
+
+                    return res.status(400).json({
+                        success: false,
+                        code: codCheck.code,
+                        message: codCheck.reason,
+                    });
+                }
+
+                // COD Guard pass hone ke BAAD hi atomic coupon claim karein
+                if (validCoupon) {
                     const claimedCoupon = await Coupon.findOneAndUpdate(
-                        { _id: coupon._id, usedBy: { $ne: req.user._id } },
+                        { _id: validCoupon._id, usedBy: { $ne: req.user._id } },
                         { $addToSet: { usedBy: req.user._id } },
                         { returnDocument: 'after' }
                     );
@@ -471,36 +510,12 @@ const orderController = {
                         );
                     }
                     codCouponClaimed = true;
-                } else {
-                    const alreadyUsed = coupon.usedBy?.some(
-                        (userId) => userId.toString() === req.user._id.toString()
-                    );
-                    if (alreadyUsed) {
-                        return next(
-                            CustomErrorHandler.badRequest('You have already used this coupon code once!')
-                        );
-                    }
                 }
 
-                if (coupon.discountType === 'FLAT') {
-                    discountAmount = Math.max(0, Math.min(coupon.discountValue, itemsTotal));
-                } else if (coupon.discountType === 'PERCENTAGE') {
-                    discountAmount = Math.max(
-                        0,
-                        Math.min(
-                            Math.round((itemsTotal * coupon.discountValue) / 100),
-                            itemsTotal
-                        )
-                    );
-                }
-
-                validCoupon = coupon;
+                // COD confirm ho chuka hai -> sequential IST invoice number assign karein
+                invoiceNumber = await Counter.getNextInvoiceNumber();
+                invoiceGeneratedAt = new Date();
             }
-
-            const finalSubtotal = Math.max(0, itemsTotal - discountAmount);
-            const shippingCharge = finalSubtotal >= 5000 || finalSubtotal === 0 ? 0 : 250;
-            const taxAmount = 0;
-            const finalTotal = finalSubtotal + shippingCharge + taxAmount;
 
             const newOrder = new Order({
                 user: req.user._id,
@@ -515,6 +530,7 @@ const orderController = {
                 paymentMethod: value.paymentMethod,
                 orderStatus: 'PLACED',
                 utrNumber: value.utrNumber || null,
+                ...(invoiceNumber ? { invoiceNumber, invoiceGeneratedAt } : {}),
             });
 
             let savedOrder;
@@ -532,6 +548,9 @@ const orderController = {
 
             if (value.paymentMethod === 'COD') {
                 await Cart.findOneAndDelete({ user: req.user._id });
+
+                // Non-blocking drop-off recovery update
+                CheckoutDropoff.markUserRecovered(req.user._id, savedOrder._id).catch(() => {});
 
                 // PRIVATE ADMIN ROOM ONLY
                 const io = req.app.get('io');
@@ -555,6 +574,7 @@ const orderController = {
                             message: `
                                 <div style="font-family: Arial, sans-serif; padding: 20px; border: 2px dashed #D4AF37;">
                                     <h2 style="color: #333;">New COD Order Received! 🚨</h2>
+                                    <p><strong>Invoice No:</strong> ${escapeHtml(savedOrder.invoiceNumber || '')}</p>
                                     <p><strong>Order ID:</strong> ${savedOrder._id}</p>
                                     <p><strong>Order Value:</strong> ₹${savedOrder.finalTotal}</p>
                                     <p><strong>Customer:</strong> ${safeName} (${safePhone})</p>
@@ -577,7 +597,7 @@ const orderController = {
         }
     },
 
-    // 2. GET MY ORDERS (Customer)
+    // 2. GET MY ORDERS (Customer — Fast .lean() Read)
     async myOrders(req, res, next) {
         try {
             await reconcilePendingOnlineOrders({
@@ -585,7 +605,10 @@ const orderController = {
                 io: req.app.get('io'),
             });
 
-            const orders = await Order.find({ user: req.user._id }).sort({ createdAt: -1 });
+            const orders = await Order.find({ user: req.user._id })
+                .sort({ createdAt: -1 })
+                .lean()
+                .maxTimeMS(4000);
 
             return res.status(200).json({
                 success: true,
@@ -597,7 +620,7 @@ const orderController = {
         }
     },
 
-    // 3. GET ALL ORDERS (Admin Control Room — Paginated)
+    // 3. GET ALL ORDERS (Admin Control Room — Paginated + Fast .lean() Read)
     async allOrders(req, res, next) {
         try {
             const rawPage = Number(req.query.page);
@@ -617,8 +640,10 @@ const orderController = {
                     .populate('user', 'full_name name email')
                     .sort({ createdAt: -1 })
                     .skip(skip)
-                    .limit(limit),
-                Order.countDocuments(),
+                    .limit(limit)
+                    .lean()
+                    .maxTimeMS(4000),
+                Order.countDocuments().maxTimeMS(4000),
             ]);
 
             return res.status(200).json({
@@ -751,22 +776,31 @@ const orderController = {
 
                 updatedOrder = await Order.findById(id).populate('user', 'full_name name email');
             } else {
-                if (value.orderStatus === 'DELIVERED' && !value.paymentStatus) {
-                    value.paymentStatus = 'COMPLETED';
+                const updatePayload = { ...value };
+
+                if (updatePayload.orderStatus === 'DELIVERED') {
+                    if (!updatePayload.paymentStatus) {
+                        updatePayload.paymentStatus = 'COMPLETED';
+                    }
+                    if (!existingOrder.shipment?.deliveredAt) {
+                        updatePayload['shipment.deliveredAt'] = new Date();
+                    }
                 }
 
                 if (
-                    value.orderStatus === 'CANCELLED' &&
-                    !value.paymentStatus &&
+                    updatePayload.orderStatus === 'CANCELLED' &&
+                    !updatePayload.paymentStatus &&
                     existingOrder.paymentStatus === 'PENDING'
                 ) {
-                    value.paymentStatus = 'FAILED';
-                    value.cancelledAt = new Date();
+                    updatePayload.paymentStatus = 'FAILED';
+                    updatePayload.cancelledAt = new Date();
                 }
 
-                updatedOrder = await Order.findByIdAndUpdate(id, value, {
-                    returnDocument: 'after',
-                }).populate('user', 'full_name name email');
+                updatedOrder = await Order.findByIdAndUpdate(
+                    id,
+                    { $set: updatePayload },
+                    { returnDocument: 'after' }
+                ).populate('user', 'full_name name email');
             }
 
             // PRIVATE SOCKET ROOMS ONLY
@@ -801,7 +835,7 @@ const orderController = {
                 return next(CustomErrorHandler.badRequest('Invalid order ID format.'));
             }
 
-            const preCheck = await Order.findById(id).select('user orderStatus paymentStatus');
+            const preCheck = await Order.findById(id).select('user orderStatus paymentStatus').lean();
             if (!preCheck) {
                 return next(CustomErrorHandler.notFound('Order not found!'));
             }
