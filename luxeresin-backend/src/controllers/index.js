@@ -30,3 +30,6 @@ export { default as walletController } from './wallet/walletController.js';
 
 // --- Store Settings Controller ---
 export { default as storeSettingsController } from './settings/storeSettingsController.js';
+
+// --- invoice Controller ---
+export { default as invoiceController } from './order/invoiceController.js';

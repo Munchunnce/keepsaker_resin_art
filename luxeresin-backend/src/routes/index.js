@@ -14,7 +14,10 @@ import {
     orderController,
     couponController,
     customArtController,
-    paymentController
+    paymentController,
+    walletController,
+    storeSettingsController,
+    invoiceController
 } from "../controllers/index.js";
 import auth from "../middlewares/auth.js";
 import admin from "../middlewares/admin.js";
@@ -29,8 +32,9 @@ import {
     walletAdminLimiter
 } from "../middlewares/walletRateLimiter.js";
 import { uploadReviewMedia } from "../middlewares/reviewUpload.js";
-import walletController from "../controllers/wallet/walletController.js";
-import storeSettingsController from '../controllers/settings/storeSettingsController.js';
+// import walletController from "../controllers/wallet/walletController.js";
+// import storeSettingsController from '../controllers/settings/storeSettingsController.js';
+import invoiceRateLimiter from "../middlewares/invoiceRateLimiter.js";
 
 const router = express.Router();
 
@@ -176,6 +180,10 @@ router.put("/order/cancel/:id", auth, walletSensitiveLimiter, orderController.ca
 router.get("/order/all", auth, admin, orderController.allOrders);
 router.put("/order/:id/status", auth, admin, orderController.updateStatus);
 router.patch('/admin/orders/:id/shipment', auth, admin, orderController.updateShipment);
+// Zero-Buffer Streaming PDF Invoice (IDOR + Rate-Limit Protected; works for both Owner & Admin)
+router.get(
+    '/order/:id/invoice', auth, invoiceRateLimiter, invoiceController.downloadOrderInvoice
+);
 
 // ==========================================
 // 11. REVIEW ROUTES
