@@ -2,9 +2,32 @@ import { useEffect, useState, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchAllOrders, updateOrderLive, updateOrderStatus } from '../../features/order/orderSlice';
 import { createAuthenticatedSocket } from '../../utils/socket';
+import axiosInstance from '../../services/axiosInstance';
 import toast from 'react-hot-toast';
 
 const PAGE_LIMIT = 10;
+
+const COURIER_PRESETS = [
+    'Delhivery',
+    'Blue Dart',
+    'DTDC',
+    'Shiprocket',
+    'India Post',
+    'XpressBees',
+    'Ecom Express',
+    'Shadowfax',
+    'Other',
+];
+
+const AWB_REGEX = /^[A-Za-z0-9\-_]{5,50}$/;
+
+const ALLOWED_TRANSITIONS = {
+    PLACED: ['PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'],
+    PROCESSING: ['PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'],
+    SHIPPED: ['SHIPPED', 'DELIVERED'],
+    DELIVERED: ['DELIVERED'],
+    CANCELLED: ['CANCELLED'],
+};
 
 const getErrorMessage = (err, fallback) =>
     typeof err === 'string'
@@ -45,10 +68,17 @@ const getStatusSelectStyle = (status) => {
         case 'DELIVERED':
             return 'bg-green-500/10 text-green-400 border border-green-500/30';
         case 'CANCELLED':
-            return 'bg-red-500/10 text-red-400 border border-red-500/30';
+            return 'bg-red-500/10 text-red-400 border-red-500/30';
         default:
             return 'bg-[#1a1a1a] text-white border border-white/20';
     }
+};
+
+const formatDateForInput = (isoDate) => {
+    if (!isoDate) return '';
+    const d = new Date(isoDate);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toISOString().split('T')[0];
 };
 
 const AdminOrders = () => {
@@ -59,9 +89,32 @@ const AdminOrders = () => {
     const [updatingId, setUpdatingId] = useState(null);
     const pageRef = useRef(page);
 
+    // AWB & Courier Shipment Modal States
+    const [shipmentModalOrder, setShipmentModalOrder] = useState(null);
+    const [submittingShipment, setSubmittingShipment] = useState(false);
+    const [shipmentForm, setShipmentForm] = useState({
+        courierPreset: 'Delhivery',
+        customCourier: '',
+        awbNumber: '',
+        trackingUrl: '',
+        estimatedDelivery: '',
+    });
+
     useEffect(() => {
         pageRef.current = page;
     }, [page]);
+
+    // Close modal on Escape key
+    useEffect(() => {
+        if (!shipmentModalOrder) return;
+        const onKeyDown = (e) => {
+            if (e.key === 'Escape' && !submittingShipment) {
+                setShipmentModalOrder(null);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [shipmentModalOrder, submittingShipment]);
 
     const userData = user?.user || user?.data || user;
     const isAdmin = userData?.role?.toLowerCase() === 'admin';
@@ -109,7 +162,30 @@ const AdminOrders = () => {
     const totalOrders = adminMeta?.totalOrders ?? safeOrders.length;
     const totalPages = Math.max(1, adminMeta?.totalPages || 1);
 
-    const handleStatusChange = async (orderId, newStatus) => {
+    const openShipmentModal = (order) => {
+        if (!order) return;
+
+        if (order.paymentMethod === 'ONLINE' && order.paymentStatus !== 'COMPLETED') {
+            toast.error('Cannot ship an unpaid Online order. Wait for payment completion first.');
+            return;
+        }
+
+        const existingCourier = order.shipment?.courierName || '';
+        const matchedPreset = COURIER_PRESETS.find(
+            (c) => c !== 'Other' && c.toLowerCase() === existingCourier.toLowerCase()
+        );
+
+        setShipmentForm({
+            courierPreset: existingCourier ? matchedPreset || 'Other' : 'Delhivery',
+            customCourier: existingCourier && !matchedPreset ? existingCourier : '',
+            awbNumber: order.shipment?.awbNumber || '',
+            trackingUrl: order.shipment?.trackingUrl || '',
+            estimatedDelivery: formatDateForInput(order.shipment?.estimatedDelivery),
+        });
+        setShipmentModalOrder(order);
+    };
+
+    const executeStatusUpdate = async (orderId, newStatus) => {
         if (updatingId === orderId) return;
         try {
             setUpdatingId(orderId);
@@ -120,6 +196,84 @@ const AdminOrders = () => {
             toast.error(getErrorMessage(error, 'Failed to update status'));
         } finally {
             setUpdatingId(null);
+        }
+    };
+
+    const handleStatusChange = async (order, newStatus) => {
+        if (!order?._id || updatingId === order._id) return;
+
+        // Intercept SHIPPED when no AWB is attached yet so admin can enter courier details
+        if (newStatus === 'SHIPPED' && !order.shipment?.awbNumber) {
+            openShipmentModal(order);
+            return;
+        }
+
+        await executeStatusUpdate(order._id, newStatus);
+    };
+
+    const handleShipmentSubmit = async (e) => {
+        e.preventDefault();
+        if (!shipmentModalOrder || submittingShipment) return;
+
+        const resolvedCourier =
+            shipmentForm.courierPreset === 'Other'
+                ? shipmentForm.customCourier.trim()
+                : shipmentForm.courierPreset;
+
+        const cleanAwb = shipmentForm.awbNumber.trim();
+        const cleanUrl = shipmentForm.trackingUrl.trim();
+
+        if (resolvedCourier.length < 2 || resolvedCourier.length > 60) {
+            toast.error('Please enter a valid courier partner name (2-60 chars).');
+            return;
+        }
+
+        if (!AWB_REGEX.test(cleanAwb)) {
+            toast.error('AWB must be 5-50 characters (letters, numbers, hyphen, or underscore).');
+            return;
+        }
+
+        if (cleanUrl && !/^https:\/\/[^\s]+$/i.test(cleanUrl)) {
+            toast.error('Custom tracking URL must start with https://');
+            return;
+        }
+
+        try {
+            setSubmittingShipment(true);
+            const payload = {
+                courierName: resolvedCourier,
+                awbNumber: cleanAwb,
+                trackingUrl: cleanUrl || '',
+                estimatedDelivery: shipmentForm.estimatedDelivery || null,
+            };
+
+            const res = await axiosInstance.patch(
+                `/admin/orders/${shipmentModalOrder._id}/shipment`,
+                payload
+            );
+
+            if (res.data?.data) {
+                dispatch(updateOrderLive(res.data.data));
+            }
+
+            toast.success(
+                res.data?.message || `Dispatched via ${resolvedCourier} (AWB: ${cleanAwb}) 🚚`
+            );
+            setShipmentModalOrder(null);
+        } catch (err) {
+            toast.error(getErrorMessage(err, 'Failed to save shipment details.'));
+        } finally {
+            setSubmittingShipment(false);
+        }
+    };
+
+    const handleCopyText = async (text, successMsg) => {
+        if (!text) return;
+        try {
+            await navigator.clipboard.writeText(text);
+            toast.success(successMsg);
+        } catch {
+            toast.error('Failed to copy to clipboard.');
         }
     };
 
@@ -138,12 +292,7 @@ const AdminOrders = () => {
             `${addr.city || ''}, ${addr.state || ''} - ${addr.pincode || ''}`,
         ].join('\n');
 
-        try {
-            await navigator.clipboard.writeText(formatted);
-            toast.success('Full shipping address copied for parcel! 📦');
-        } catch {
-            toast.error('Failed to copy address.');
-        }
+        await handleCopyText(formatted, 'Full shipping address copied for parcel! 📦');
     };
 
     if (loading && safeOrders.length === 0) {
@@ -160,7 +309,7 @@ const AdminOrders = () => {
                 <div>
                     <h2 className="text-3xl font-black text-white tracking-tight">Live Orders</h2>
                     <p className="text-sm font-bold text-gray-500 uppercase tracking-widest mt-2">
-                        Manage & Dispatch
+                        Manage &amp; Dispatch
                     </p>
                 </div>
                 <span className="text-xs font-black uppercase tracking-widest text-gray-500">
@@ -173,11 +322,11 @@ const AdminOrders = () => {
                     <table className="w-full text-left text-sm text-gray-400">
                         <thead className="text-[10px] text-gray-500 uppercase tracking-[0.2em] bg-[#050505] border-b border-white/5">
                             <tr>
-                                <th className="px-6 py-5 font-black">Order ID & Date</th>
-                                <th className="px-6 py-5 font-black">Customer & Shipping Address</th>
+                                <th className="px-6 py-5 font-black">Order ID &amp; Date</th>
+                                <th className="px-6 py-5 font-black">Customer &amp; Shipping Address</th>
                                 <th className="px-6 py-5 font-black">Items to Pack</th>
-                                <th className="px-6 py-5 font-black">Total & Payment</th>
-                                <th className="px-6 py-5 font-black">Live Status Action</th>
+                                <th className="px-6 py-5 font-black">Total &amp; Payment</th>
+                                <th className="px-6 py-5 font-black">Live Status &amp; AWB</th>
                             </tr>
                         </thead>
 
@@ -197,6 +346,14 @@ const AdminOrders = () => {
                                     const paymentBadge = getPaymentBadge(order.paymentStatus);
                                     const txnRef = order.transactionId || order.utrNumber;
                                     const isUpdating = updatingId === order._id;
+                                    const currentStatus = order.orderStatus || 'PLACED';
+                                    const allowedNext =
+                                        ALLOWED_TRANSITIONS[currentStatus] || [currentStatus];
+                                    const shipment = order.shipment || {};
+                                    const hasAwb = Boolean(shipment.awbNumber);
+                                    const canEditShipment = !['CANCELLED', 'DELIVERED'].includes(
+                                        currentStatus
+                                    );
 
                                     return (
                                         <tr
@@ -207,6 +364,11 @@ const AdminOrders = () => {
                                                 <p className="font-bold text-white tracking-wide font-mono">
                                                     #{order._id?.slice(-6).toUpperCase()}
                                                 </p>
+                                                {order.invoiceNumber && (
+                                                    <p className="text-[10px] font-mono text-[#D4AF37]/85 mt-0.5">
+                                                        {order.invoiceNumber}
+                                                    </p>
+                                                )}
                                                 <p className="text-[10px] text-gray-500 uppercase mt-1">
                                                     {order.createdAt
                                                         ? new Date(order.createdAt).toLocaleDateString('en-IN', {
@@ -303,45 +465,89 @@ const AdminOrders = () => {
                                                 )}
                                             </td>
 
-                                            <td className="px-6 py-5 whitespace-nowrap">
+                                            <td className="px-6 py-5 min-w-[210px]">
                                                 <select
-                                                    disabled={isUpdating}
-                                                    value={order.orderStatus || 'PLACED'}
+                                                    disabled={isUpdating || allowedNext.length <= 1}
+                                                    value={currentStatus}
                                                     onChange={(e) =>
-                                                        handleStatusChange(order._id, e.target.value)
+                                                        handleStatusChange(order, e.target.value)
                                                     }
-                                                    className={`outline-none px-4 py-2 rounded-sm text-[11px] font-black uppercase tracking-wider cursor-pointer disabled:opacity-50 ${getStatusSelectStyle(
-                                                        order.orderStatus
+                                                    className={`w-full outline-none px-3.5 py-2 rounded-sm text-[11px] font-black uppercase tracking-wider cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed ${getStatusSelectStyle(
+                                                        currentStatus
                                                     )}`}
                                                 >
-                                                    <option value="PLACED" className="bg-[#050505] text-white">
-                                                        PLACED
-                                                    </option>
-                                                    <option
-                                                        value="PROCESSING"
-                                                        className="bg-[#050505] text-[#D4AF37]"
-                                                    >
-                                                        PROCESSING
-                                                    </option>
-                                                    <option
-                                                        value="SHIPPED"
-                                                        className="bg-[#050505] text-blue-400"
-                                                    >
-                                                        SHIPPED
-                                                    </option>
-                                                    <option
-                                                        value="DELIVERED"
-                                                        className="bg-[#050505] text-green-400"
-                                                    >
-                                                        DELIVERED
-                                                    </option>
-                                                    <option
-                                                        value="CANCELLED"
-                                                        className="bg-[#050505] text-red-400"
-                                                    >
-                                                        CANCELLED
-                                                    </option>
+                                                    {['PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'].map(
+                                                        (st) => (
+                                                            <option
+                                                                key={st}
+                                                                value={st}
+                                                                disabled={!allowedNext.includes(st)}
+                                                                className="bg-[#050505] text-white"
+                                                            >
+                                                                {st}
+                                                            </option>
+                                                        )
+                                                    )}
                                                 </select>
+
+                                                {/* AWB & COURIER TRACKING BOX */}
+                                                {hasAwb ? (
+                                                    <div className="mt-2.5 p-2.5 rounded-lg bg-[#050505] border border-blue-500/25 space-y-1.5">
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="text-[10px] font-black uppercase tracking-wider text-blue-300 truncate">
+                                                                🚚 {shipment.courierName}
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    handleCopyText(
+                                                                        shipment.awbNumber,
+                                                                        'AWB number copied! 📋'
+                                                                    )
+                                                                }
+                                                                className="text-[9px] font-black uppercase tracking-widest text-gray-400 hover:text-[#D4AF37] cursor-pointer"
+                                                            >
+                                                                Copy AWB
+                                                            </button>
+                                                        </div>
+
+                                                        <p className="text-[11px] font-mono text-white truncate">
+                                                            {shipment.awbNumber}
+                                                        </p>
+
+                                                        <div className="flex items-center gap-3 pt-0.5">
+                                                            {shipment.trackingUrl && (
+                                                                <a
+                                                                    href={shipment.trackingUrl}
+                                                                    target="_blank"
+                                                                    rel="noopener noreferrer"
+                                                                    className="text-[10px] font-black uppercase tracking-wider text-[#D4AF37] hover:text-[#FCF6BA] underline"
+                                                                >
+                                                                    Track ↗
+                                                                </a>
+                                                            )}
+                                                            {canEditShipment && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => openShipmentModal(order)}
+                                                                    className="text-[10px] font-bold uppercase tracking-wider text-gray-400 hover:text-white cursor-pointer"
+                                                                >
+                                                                    Edit AWB
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                ) : (
+                                                    canEditShipment && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openShipmentModal(order)}
+                                                            className="mt-2.5 w-full py-1.5 px-2.5 rounded-sm bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 border border-blue-500/30 text-[10px] font-black uppercase tracking-widest transition-colors cursor-pointer"
+                                                        >
+                                                            📦 Add AWB &amp; Dispatch
+                                                        </button>
+                                                    )
+                                                )}
                                             </td>
                                         </tr>
                                     );
@@ -379,6 +585,186 @@ const AdminOrders = () => {
                     </div>
                 )}
             </div>
+
+            {/* AWB & COURIER DISPATCH MODAL */}
+            {shipmentModalOrder && (
+                <div
+                    onClick={() => !submittingShipment && setShipmentModalOrder(null)}
+                    className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full max-w-lg bg-gradient-to-b from-[#111111] to-[#080808] border border-[#D4AF37]/40 rounded-2xl p-6 sm:p-7 shadow-[0_25px_70px_rgba(0,0,0,0.95)] text-gray-200"
+                    >
+                        <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4 mb-5">
+                            <div>
+                                <p className="text-[9px] font-black uppercase tracking-[0.3em] text-[#D4AF37]">
+                                    Insured Dispatch Vault
+                                </p>
+                                <h3 className="text-xl font-black text-white mt-1">
+                                    Dispatch Order #{shipmentModalOrder._id?.slice(-6).toUpperCase()}
+                                </h3>
+                                <p className="text-xs text-gray-400 mt-0.5">
+                                    {shipmentModalOrder.shippingAddress?.fullName} •{' '}
+                                    {shipmentModalOrder.shippingAddress?.city} (
+                                    {shipmentModalOrder.shippingAddress?.pincode})
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                disabled={submittingShipment}
+                                onClick={() => setShipmentModalOrder(null)}
+                                className="text-gray-400 hover:text-white text-lg font-bold px-2 cursor-pointer"
+                            >
+                                ✕
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleShipmentSubmit} className="space-y-4">
+                            <div>
+                                <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400 block mb-1.5">
+                                    Courier Partner
+                                </label>
+                                <select
+                                    value={shipmentForm.courierPreset}
+                                    onChange={(e) =>
+                                        setShipmentForm((prev) => ({
+                                            ...prev,
+                                            courierPreset: e.target.value,
+                                        }))
+                                    }
+                                    className="w-full px-3.5 py-2.5 bg-[#050505] border border-white/15 rounded-lg text-sm text-white focus:border-[#D4AF37] outline-none"
+                                >
+                                    {COURIER_PRESETS.map((courier) => (
+                                        <option key={courier} value={courier} className="bg-[#050505]">
+                                            {courier}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            {shipmentForm.courierPreset === 'Other' && (
+                                <div>
+                                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400 block mb-1.5">
+                                        Custom Courier Name
+                                    </label>
+                                    <input
+                                        type="text"
+                                        maxLength={60}
+                                        required
+                                        value={shipmentForm.customCourier}
+                                        onChange={(e) =>
+                                            setShipmentForm((prev) => ({
+                                                ...prev,
+                                                customCourier: e.target.value,
+                                            }))
+                                        }
+                                        placeholder="e.g., Shree Maruti Courier"
+                                        className="w-full px-3.5 py-2.5 bg-[#050505] border border-white/15 rounded-lg text-sm text-white focus:border-[#D4AF37] outline-none"
+                                    />
+                                </div>
+                            )}
+
+                            <div>
+                                <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400 block mb-1.5">
+                                    AWB / Tracking Number
+                                </label>
+                                <input
+                                    type="text"
+                                    maxLength={50}
+                                    required
+                                    value={shipmentForm.awbNumber}
+                                    onChange={(e) =>
+                                        setShipmentForm((prev) => ({
+                                            ...prev,
+                                            awbNumber: e.target.value,
+                                        }))
+                                    }
+                                    placeholder="e.g., 149082736451"
+                                    className="w-full px-3.5 py-2.5 bg-[#050505] border border-white/15 rounded-lg text-sm font-mono text-white focus:border-[#D4AF37] outline-none"
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400 block mb-1.5">
+                                        Estimated Delivery (Optional)
+                                    </label>
+                                    <input
+                                        type="date"
+                                        value={shipmentForm.estimatedDelivery}
+                                        onChange={(e) =>
+                                            setShipmentForm((prev) => ({
+                                                ...prev,
+                                                estimatedDelivery: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full px-3.5 py-2.5 bg-[#050505] border border-white/15 rounded-lg text-sm text-white focus:border-[#D4AF37] outline-none"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400 block mb-1.5">
+                                        Custom URL (Optional)
+                                    </label>
+                                    <input
+                                        type="url"
+                                        maxLength={500}
+                                        value={shipmentForm.trackingUrl}
+                                        onChange={(e) =>
+                                            setShipmentForm((prev) => ({
+                                                ...prev,
+                                                trackingUrl: e.target.value,
+                                            }))
+                                        }
+                                        placeholder="Auto-generated if blank"
+                                        className="w-full px-3.5 py-2.5 bg-[#050505] border border-white/15 rounded-lg text-sm text-white focus:border-[#D4AF37] outline-none"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="pt-3 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-white/10">
+                                {shipmentModalOrder.orderStatus !== 'SHIPPED' ? (
+                                    <button
+                                        type="button"
+                                        disabled={submittingShipment}
+                                        onClick={async () => {
+                                            const orderId = shipmentModalOrder._id;
+                                            setShipmentModalOrder(null);
+                                            await executeStatusUpdate(orderId, 'SHIPPED');
+                                        }}
+                                        className="text-[10px] font-bold uppercase tracking-wider text-gray-400 hover:text-white underline cursor-pointer"
+                                    >
+                                        Skip AWB &amp; Mark Shipped
+                                    </button>
+                                ) : (
+                                    <span />
+                                )}
+
+                                <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end">
+                                    <button
+                                        type="button"
+                                        disabled={submittingShipment}
+                                        onClick={() => setShipmentModalOrder(null)}
+                                        className="px-4 py-2.5 rounded-sm border border-white/15 text-xs font-bold uppercase tracking-wider text-gray-300 hover:text-white cursor-pointer"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={submittingShipment}
+                                        className="px-5 py-2.5 rounded-sm bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-xs font-black uppercase tracking-widest shadow-[0_8px_25px_rgba(212,175,55,0.35)] hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                                    >
+                                        {submittingShipment
+                                            ? 'Dispatching...'
+                                            : 'Save AWB & Notify Customer'}
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };
