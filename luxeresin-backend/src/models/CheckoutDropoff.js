@@ -16,7 +16,8 @@ const checkoutDropoffSchema = new mongoose.Schema(
                 'RAZORPAY_DISMISSED',
                 'PAYMENT_FAILED',
                 'WALLET_INSUFFICIENT',
-                'COD_BLOCKED'
+                'COD_BLOCKED',
+                'CHECKOUT_ABANDONED'
             ],
             required: true
         },
