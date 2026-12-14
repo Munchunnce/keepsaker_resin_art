@@ -18,7 +18,8 @@ import {
     walletController,
     storeSettingsController,
     invoiceController,
-    dropoffController
+    dropoffController,
+    rtoController
 } from "../controllers/index.js";
 import auth from "../middlewares/auth.js";
 import admin from "../middlewares/admin.js";
@@ -181,6 +182,7 @@ router.put("/order/cancel/:id", auth, walletSensitiveLimiter, orderController.ca
 router.get("/order/all", auth, admin, orderController.allOrders);
 router.put("/order/:id/status", auth, admin, orderController.updateStatus);
 router.patch('/admin/orders/:id/shipment', auth, admin, orderController.updateShipment);
+router.patch('/admin/orders/:id/rto', auth, admin, rtoController.markOrderRto);
 // Zero-Buffer Streaming PDF Invoice (IDOR + Rate-Limit Protected; works for both Owner & Admin)
 router.get(
     '/order/:id/invoice', auth, invoiceRateLimiter, invoiceController.downloadOrderInvoice

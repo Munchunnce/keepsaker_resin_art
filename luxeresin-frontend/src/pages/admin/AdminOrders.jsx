@@ -28,7 +28,16 @@ const ALLOWED_TRANSITIONS = {
     SHIPPED: ['SHIPPED', 'DELIVERED'],
     DELIVERED: ['DELIVERED'],
     CANCELLED: ['CANCELLED'],
+    RTO: ['RTO'],
 };
+
+const RTO_REASON_PRESETS = [
+    'Customer refused COD delivery at doorstep',
+    'Customer unreachable / Phone switched off',
+    'Incomplete or fake shipping address',
+    'Customer cancelled at doorstep',
+    'Other',
+];
 
 const getErrorMessage = (err, fallback) =>
     typeof err === 'string'
@@ -70,6 +79,8 @@ const getStatusSelectStyle = (status) => {
             return 'bg-green-500/10 text-green-400 border border-green-500/30';
         case 'CANCELLED':
             return 'bg-red-500/10 text-red-400 border-red-500/30';
+        case 'RTO':
+            return 'bg-orange-500/15 text-orange-300 border border-orange-500/40';    
         default:
             return 'bg-[#1a1a1a] text-white border border-white/20';
     }
@@ -102,21 +113,32 @@ const AdminOrders = () => {
         estimatedDelivery: '',
     });
 
+    // Mark RTO Modal States
+    const [rtoModalOrder, setRtoModalOrder] = useState(null);
+    const [submittingRto, setSubmittingRto] = useState(false);
+    const [rtoReasonPreset, setRtoReasonPreset] = useState(RTO_REASON_PRESETS[0]);
+    const [customRtoReason, setCustomRtoReason] = useState('');
+
     useEffect(() => {
         pageRef.current = page;
     }, [page]);
 
-    // Close modal on Escape key
+    // Close active modal on Escape key
     useEffect(() => {
-        if (!shipmentModalOrder) return;
+        if (!shipmentModalOrder && !rtoModalOrder) return;
         const onKeyDown = (e) => {
-            if (e.key === 'Escape' && !submittingShipment) {
-                setShipmentModalOrder(null);
+            if (e.key === 'Escape') {
+                if (shipmentModalOrder && !submittingShipment) {
+                    setShipmentModalOrder(null);
+                }
+                if (rtoModalOrder && !submittingRto) {
+                    setRtoModalOrder(null);
+                }
             }
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [shipmentModalOrder, submittingShipment]);
+    }, [shipmentModalOrder, submittingShipment, rtoModalOrder, submittingRto]);
 
     const userData = user?.user || user?.data || user;
     const isAdmin = userData?.role?.toLowerCase() === 'admin';
@@ -269,6 +291,55 @@ const AdminOrders = () => {
         }
     };
 
+    const openRtoModal = (order) => {
+        if (!order) return;
+        setRtoReasonPreset(RTO_REASON_PRESETS[0]);
+        setCustomRtoReason('');
+        setRtoModalOrder(order);
+    };
+
+    const handleRtoSubmit = async (e) => {
+        e.preventDefault();
+        if (!rtoModalOrder || submittingRto) return;
+
+        const resolvedReason =
+            rtoReasonPreset === 'Other' ? customRtoReason.trim() : rtoReasonPreset;
+
+        if (resolvedReason.length < 3 || resolvedReason.length > 200) {
+            toast.error('Please enter a valid RTO reason (3-200 characters).');
+            return;
+        }
+
+        try {
+            setSubmittingRto(true);
+            const res = await axiosInstance.patch(
+                `/admin/orders/${rtoModalOrder._id}/rto`,
+                { reason: resolvedReason }
+            );
+
+            if (res.data?.data) {
+                dispatch(updateOrderLive(res.data.data));
+            }
+
+            const risk = res.data?.customerRisk;
+            if (risk?.autoBlockedNow) {
+                toast.success(
+                    `Marked RTO — Customer COD Auto-Blocked (${risk.rtoCount}/${risk.threshold} RTOs)! 🛡️`,
+                    { duration: 5500 }
+                );
+            } else {
+                toast.success(res.data?.message || 'Order marked as RTO.');
+            }
+
+            setRtoModalOrder(null);
+            dispatch(fetchAllOrders({ page, limit: PAGE_LIMIT }));
+        } catch (err) {
+            toast.error(getErrorMessage(err, 'Failed to mark order as RTO.'));
+        } finally {
+            setSubmittingRto(false);
+        }
+    };
+
     const handleCopyText = async (text, successMsg) => {
         if (!text) return;
         try {
@@ -366,7 +437,7 @@ const AdminOrders = () => {
                                         ALLOWED_TRANSITIONS[currentStatus] || [currentStatus];
                                     const shipment = order.shipment || {};
                                     const hasAwb = Boolean(shipment.awbNumber);
-                                    const canEditShipment = !['CANCELLED', 'DELIVERED'].includes(
+                                    const canEditShipment = !['CANCELLED', 'DELIVERED', 'RTO'].includes(
                                         currentStatus
                                     );
 
@@ -501,7 +572,7 @@ const AdminOrders = () => {
                                                         currentStatus
                                                     )}`}
                                                 >
-                                                    {['PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'].map(
+                                                    {['PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'RTO'].map(
                                                         (st) => (
                                                             <option
                                                                 key={st}
@@ -572,6 +643,32 @@ const AdminOrders = () => {
                                                             📦 Add AWB &amp; Dispatch
                                                         </button>
                                                     )
+                                                )}
+                                                {/* MARK RTO BUTTON (Only SHIPPED COD Orders) */}
+                                                {order.paymentMethod === 'COD' &&
+                                                    currentStatus === 'SHIPPED' && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={isUpdating}
+                                                            onClick={() => openRtoModal(order)}
+                                                            className="mt-2 w-full py-1.5 px-2.5 rounded-sm bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border border-orange-500/35 text-[10px] font-black uppercase tracking-widest transition-colors cursor-pointer disabled:opacity-45"
+                                                        >
+                                                            ↩ Mark RTO (Refused)
+                                                        </button>
+                                                    )}
+
+                                                {/* RTO RECORD BADGE */}
+                                                {currentStatus === 'RTO' && (
+                                                    <div className="mt-2.5 p-2.5 rounded-lg bg-orange-500/10 border border-orange-500/30 space-y-1">
+                                                        <p className="text-[10px] font-black uppercase tracking-wider text-orange-300">
+                                                            ↩ COD Refused / RTO
+                                                        </p>
+                                                        {order.rtoReason && (
+                                                            <p className="text-[11px] text-gray-300 leading-snug break-words">
+                                                                {order.rtoReason}
+                                                            </p>
+                                                        )}
+                                                    </div>
                                                 )}
                                             </td>
                                         </tr>
@@ -785,6 +882,103 @@ const AdminOrders = () => {
                                             : 'Save AWB & Notify Customer'}
                                     </button>
                                 </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+            {/* MARK RTO CONFIRMATION MODAL */}
+            {rtoModalOrder && (
+                <div
+                    onClick={() => !submittingRto && setRtoModalOrder(null)}
+                    className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full max-w-md bg-gradient-to-b from-[#111111] to-[#080808] border border-orange-500/40 rounded-2xl p-6 shadow-[0_25px_70px_rgba(0,0,0,0.95)] text-gray-200"
+                    >
+                        <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4 mb-5">
+                            <div>
+                                <p className="text-[9px] font-black uppercase tracking-[0.3em] text-orange-400">
+                                    COD Risk Guard Action
+                                </p>
+                                <h3 className="text-xl font-black text-white mt-1">
+                                    Mark Order #{rtoModalOrder._id?.slice(-6).toUpperCase()} as RTO
+                                </h3>
+                                <p className="text-xs text-gray-400 mt-0.5">
+                                    {rtoModalOrder.shippingAddress?.fullName} • ₹
+                                    {Number(rtoModalOrder.finalTotal || 0).toLocaleString('en-IN')}{' '}
+                                    COD
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                disabled={submittingRto}
+                                onClick={() => setRtoModalOrder(null)}
+                                className="text-gray-400 hover:text-white text-lg font-bold px-2 cursor-pointer"
+                            >
+                                ✕
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleRtoSubmit} className="space-y-4">
+                            <div className="p-3 rounded-lg bg-orange-500/10 border border-orange-500/25 text-xs text-orange-200 leading-relaxed">
+                                Marking RTO increments this customer&apos;s RTO count. Once they hit
+                                your COD Settings threshold, COD will be{' '}
+                                <span className="font-black text-white">auto-blocked</span> for
+                                their account.
+                            </div>
+
+                            <div>
+                                <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400 block mb-1.5">
+                                    RTO Reason
+                                </label>
+                                <select
+                                    value={rtoReasonPreset}
+                                    onChange={(e) => setRtoReasonPreset(e.target.value)}
+                                    className="w-full px-3.5 py-2.5 bg-[#050505] border border-white/15 rounded-lg text-sm text-white focus:border-orange-400 outline-none"
+                                >
+                                    {RTO_REASON_PRESETS.map((reason) => (
+                                        <option key={reason} value={reason} className="bg-[#050505]">
+                                            {reason}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            {rtoReasonPreset === 'Other' && (
+                                <div>
+                                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400 block mb-1.5">
+                                        Custom Reason
+                                    </label>
+                                    <input
+                                        type="text"
+                                        maxLength={200}
+                                        required
+                                        value={customRtoReason}
+                                        onChange={(e) => setCustomRtoReason(e.target.value)}
+                                        placeholder="Describe courier return remark"
+                                        className="w-full px-3.5 py-2.5 bg-[#050505] border border-white/15 rounded-lg text-sm text-white focus:border-orange-400 outline-none"
+                                    />
+                                </div>
+                            )}
+
+                            <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-white/10">
+                                <button
+                                    type="button"
+                                    disabled={submittingRto}
+                                    onClick={() => setRtoModalOrder(null)}
+                                    className="px-4 py-2.5 rounded-sm border border-white/15 text-xs font-bold uppercase tracking-wider text-gray-300 hover:text-white cursor-pointer"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={submittingRto}
+                                    className="px-5 py-2.5 rounded-sm bg-orange-500 hover:bg-orange-400 text-black text-xs font-black uppercase tracking-widest disabled:opacity-50 cursor-pointer"
+                                >
+                                    {submittingRto ? 'Updating...' : 'Confirm Mark RTO'}
+                                </button>
                             </div>
                         </form>
                     </div>

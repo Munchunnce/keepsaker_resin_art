@@ -118,6 +118,22 @@ const invoiceController = {
                 );
             }
 
+            if (order.orderStatus === 'RTO') {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        'Invoice is not available for Return to Origin (RTO) orders.'
+                    )
+                );
+            }
+
+            if (order.paymentStatus === 'FAILED') {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        'Invoice is not available for orders with failed payment.'
+                    )
+                );
+            }
+
             if (order.paymentMethod === 'ONLINE' && order.paymentStatus !== 'COMPLETED') {
                 return next(
                     CustomErrorHandler.badRequest(

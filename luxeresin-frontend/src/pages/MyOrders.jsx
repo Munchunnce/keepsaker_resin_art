@@ -65,6 +65,8 @@ const getOrderStatusBadge = (status) => {
             return 'bg-sky-500/15 text-sky-400 border-sky-500/40 shadow-[0_0_15px_rgba(14,165,233,0.15)]';
         case 'CANCELLED':
             return 'bg-red-500/15 text-red-400 border-red-500/40';
+        case 'RTO':
+            return 'bg-orange-500/15 text-orange-300 border-orange-500/40';    
         default:
             return 'bg-[#0a0a0a] text-[#FCF6BA] border-[#D4AF37]/40 shadow-[0_0_20px_rgba(212,175,55,0.18)]';
     }
@@ -548,7 +550,7 @@ const MyOrders = () => {
                                 const txnRef = order.utrNumber || order.transactionId;
                                 const standardStepIdx = getStandardStepIndex(status);
                                 const shipment = order.shipment || {};
-                                const hasShipment = Boolean(shipment.awbNumber) && status !== 'CANCELLED';
+                                const hasShipment = Boolean(shipment.awbNumber) && !['CANCELLED', 'RTO'].includes(status);
                                 const safeTrackingUrl = isSafeHttpsUrl(shipment.trackingUrl)
                                     ? shipment.trackingUrl
                                     : '';
@@ -598,7 +600,8 @@ const MyOrders = () => {
                                                     {isActiveGoldStatus && (
                                                         <span className="w-2 h-2 rounded-full bg-[#E5C158] mr-2.5 animate-pulse shadow-[0_0_10px_#E5C158]" />
                                                     )}
-                                                    {status}
+                                                    {/* {status} */}
+                                                    {status === 'RTO' ? 'Returned (RTO)' : status}
                                                 </span>
                                             </div>
                                         </div>
@@ -646,6 +649,32 @@ const MyOrders = () => {
                                                         })}
                                                     </div>
                                                 </div>
+                                            </div>
+                                        )}
+
+                                        {/* RETURN TO ORIGIN (RTO) NOTICE BANNER */}
+                                        {status === 'RTO' && (
+                                            <div className="mb-7 p-4 sm:p-5 rounded-xl bg-orange-500/10 border border-orange-500/30 space-y-1.5">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <p className="text-[10px] font-black uppercase tracking-[0.22em] text-orange-300">
+                                                        ↩ Returned to Origin (RTO)
+                                                    </p>
+                                                    {order.rtoMarkedAt && (
+                                                        <span className="text-[11px] font-semibold text-gray-400">
+                                                            Updated: {formatShortDate(order.rtoMarkedAt)}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <p className="text-xs text-gray-200 leading-relaxed">
+                                                    {order.rtoReason ||
+                                                        'This COD shipment could not be delivered and was returned to our studio.'}
+                                                </p>
+                                                {shipment.awbNumber && (
+                                                    <p className="text-[11px] font-mono text-gray-400 pt-0.5">
+                                                        Ref AWB: {shipment.awbNumber}
+                                                        {shipment.courierName ? ` (${shipment.courierName})` : ''}
+                                                    </p>
+                                                )}
                                             </div>
                                         )}
 
@@ -848,7 +877,15 @@ const MyOrders = () => {
                                                     </span>
                                                 </div>
                                                 <p className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-1">
-                                                    {isRefundedToWallet ? 'Refunded to Wallet' : isPaid ? 'Total Paid' : 'Total Payable'}
+                                                    {status === 'RTO'
+                                                        ? 'Order Returned (COD)'
+                                                        : status === 'CANCELLED' && !isRefundedToWallet
+                                                        ? 'Order Cancelled'
+                                                        : isRefundedToWallet
+                                                        ? 'Refunded to Wallet'
+                                                        : isPaid
+                                                        ? 'Total Paid'
+                                                        : 'Total Payable'}
                                                 </p>
                                                 <p className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] tracking-tight">
                                                     ₹{Number(order.finalTotal || 0).toLocaleString('en-IN')}

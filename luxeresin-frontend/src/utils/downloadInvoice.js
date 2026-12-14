@@ -34,7 +34,8 @@ const parseBlobErrorMessage = async (error) => {
 // Matches backend compliance guard (no invoice on Cancelled or Unpaid Online orders)
 export const canDownloadOrderInvoice = (order) => {
     if (!order?._id) return false;
-    if (order.orderStatus === 'CANCELLED') return false;
+    if (['CANCELLED', 'RTO'].includes(order.orderStatus)) return false;
+    if (order.paymentStatus === 'FAILED') return false;
     if (order.paymentMethod === 'ONLINE' && order.paymentStatus !== 'COMPLETED') {
         return false;
     }

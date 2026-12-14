@@ -26,6 +26,10 @@ const STAGE_META = {
         label: 'Abandoned',
         badge: 'bg-white/10 text-gray-300 border-white/20',
     },
+    RTO: {
+        label: 'RTO',
+        badge: 'bg-orange-500/15 text-orange-300 border-orange-500/35',
+    },
 };
 
 const getErrorMessage = (err, fallback) =>

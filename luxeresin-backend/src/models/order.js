@@ -133,12 +133,22 @@ const orderSchema = new mongoose.Schema(
 
         orderStatus: {
             type: String,
-            enum: ['PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'],
+            enum: ['PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'RTO'],
             default: 'PLACED'
         },
         cancelledAt: {
             type: Date,
             default: null
+        },
+        rtoMarkedAt: {
+            type: Date,
+            default: null
+        },
+        rtoReason: {
+            type: String,
+            trim: true,
+            maxLength: 200,
+            default: ''
         }
     },
     {

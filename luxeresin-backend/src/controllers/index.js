@@ -36,3 +36,6 @@ export { default as invoiceController } from './order/invoiceController.js';
 
 // --- Checkout Drop-off Radar Controller ---
 export { default as dropoffController } from './order/dropoffController.js';
+
+// --- RTO Controller ---
+export { default as rtoController } from './order/rtoController.js';
