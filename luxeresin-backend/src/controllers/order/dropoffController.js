@@ -48,6 +48,7 @@ const ALLOWED_STAGES = [
     'PAYMENT_FAILED',
     'WALLET_INSUFFICIENT',
     'COD_BLOCKED',
+    'CHECKOUT_ABANDONED'
 ];
 
 const logDropoffSchema = Joi.object({
