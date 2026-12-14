@@ -299,6 +299,7 @@ const AdminDropoffRadar = () => {
                     <option value="PAYMENT_FAILED">Payment Failed</option>
                     <option value="COD_BLOCKED">COD Risk Guard Blocked</option>
                     <option value="WALLET_INSUFFICIENT">Insufficient Wallet Balance</option>
+                    <option value="CHECKOUT_ABANDONED">Checkout Abandoned</option>
                 </select>
             </div>
 

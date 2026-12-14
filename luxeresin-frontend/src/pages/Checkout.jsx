@@ -80,6 +80,17 @@ const Checkout = () => {
   // LuxeResin Pay States & Anti-Double-Checkout Lock
   const checkoutAttemptKeyRef = useRef(crypto.randomUUID());
   const pendingAddressRef = useRef(null);
+  // (Drop-off Radar Tracking Refs)
+  const enteredAtRef = useRef(0);
+  const orderCompletedRef = useRef(false);
+  const dropoffLoggedRef = useRef(false);
+  const lastCodBlockReasonRef = useRef("");
+  const checkoutSnapshotRef = useRef({
+    total: 0,
+    itemCount: 0,
+    method: "ONLINE",
+    phone: "",
+  });
   const [wallet, setWallet] = useState(null);
   const [walletLoading, setWalletLoading] = useState(true);
   const [pinModalOpen, setPinModalOpen] = useState(false);
@@ -258,6 +269,7 @@ const Checkout = () => {
     reason = "",
     phone = formData.phone,
   }) => {
+    dropoffLoggedRef.current = true;
     const cleanPhone = String(phone || "").replace(/\D/g, "").slice(0, 10);
     axiosInstance
       .post("/checkout/dropoff", {
@@ -265,11 +277,91 @@ const Checkout = () => {
         paymentMethod: method,
         cartTotal: total,
         itemCount: items.length,
-        failureReason: String(reason || "").slice(0, 280),
+        failureReason: String(reason || "").slice(0, 250),
         ...(cleanPhone.length === 10 ? { phone: cleanPhone } : {}),
       })
       .catch(() => {});
   };
+
+  // Latest checkout values ko safely ref mein sync rakho
+  useEffect(() => {
+    checkoutSnapshotRef.current = {
+      total,
+      itemCount: items.length,
+      method: activePaymentMethod,
+      phone: formData.phone,
+    };
+  }, [total, items.length, activePaymentMethod, formData.phone]);
+
+  // Silent Checkout Abandonment Tracker (15s+ dwell ke baad tab close / back par)
+  useEffect(() => {
+    enteredAtRef.current = Date.now();
+
+    const fireAbandonedIfEligible = (useKeepalive = false) => {
+      if (orderCompletedRef.current || dropoffLoggedRef.current) return;
+
+      const dwellMs = Date.now() - enteredAtRef.current;
+      const snap = checkoutSnapshotRef.current;
+      if (dwellMs < 15000 || !snap.itemCount || snap.total <= 0) return;
+
+      dropoffLoggedRef.current = true;
+      const cleanPhone = String(snap.phone || "").replace(/\D/g, "").slice(0, 10);
+      const payload = {
+        stage: "CHECKOUT_ABANDONED",
+        paymentMethod: snap.method || "ONLINE",
+        cartTotal: snap.total,
+        itemCount: snap.itemCount,
+        failureReason: `Left checkout after ${Math.round(dwellMs / 1000)}s without placing order`,
+        ...(cleanPhone.length === 10 ? { phone: cleanPhone } : {}),
+      };
+
+      if (useKeepalive) {
+        const base = (axiosInstance.defaults.baseURL || "").replace(/\/+$/, "");
+        const authHeader = axiosInstance.defaults.headers?.common?.Authorization;
+        fetch(`${base}/checkout/dropoff`, {
+          method: "POST",
+          keepalive: true,
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            ...(authHeader ? { Authorization: authHeader } : {}),
+          },
+          body: JSON.stringify(payload),
+        }).catch(() => {});
+      } else {
+        axiosInstance.post("/checkout/dropoff", payload).catch(() => {});
+      }
+    };
+
+    const handlePageHide = () => fireAbandonedIfEligible(true);
+    window.addEventListener("pagehide", handlePageHide);
+
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+      fireAbandonedIfEligible(false);
+    };
+  }, []);
+
+  // Silent COD_BLOCKED Tracker (High value, disabled COD, ya blocked PIN par)
+  useEffect(() => {
+    if (!codBlockReason || items.length === 0 || total <= 0) return;
+    if (lastCodBlockReasonRef.current === codBlockReason) return;
+
+    lastCodBlockReasonRef.current = codBlockReason;
+    dropoffLoggedRef.current = true;
+
+    const cleanPhone = String(formData.phone || "").replace(/\D/g, "").slice(0, 10);
+    axiosInstance
+      .post("/checkout/dropoff", {
+        stage: "COD_BLOCKED",
+        paymentMethod: "COD",
+        cartTotal: total,
+        itemCount: items.length,
+        failureReason: String(codBlockReason).slice(0, 250),
+        ...(cleanPhone.length === 10 ? { phone: cleanPhone } : {}),
+      })
+      .catch(() => {});
+  }, [codBlockReason, items.length, total, formData.phone]);
 
   // LUXERESIN PAY — 6-DIGIT PIN AUTHORIZATION CALLBACK
   const handleWalletCheckoutConfirm = async (walletPin) => {
@@ -287,6 +379,8 @@ const Checkout = () => {
       // Order confirm -> naya attempt key reset karo & cart clear karo
       checkoutAttemptKeyRef.current = crypto.randomUUID();
       setPinModalOpen(false);
+      orderCompletedRef.current = true;
+      setIsOrderSuccess(true);
       setIsOrderSuccess(true);
       dispatch(clearCartOnLogout());
       toast.success(
@@ -441,6 +535,7 @@ const Checkout = () => {
 
             await axiosInstance.post("/payment/verify", verifyData);
 
+            orderCompletedRef.current = true;
             setIsOrderSuccess(true);
             dispatch(clearCartOnLogout());
             toast.success("Payment Successful! Order Confirmed. 🎉");
@@ -507,6 +602,7 @@ const Checkout = () => {
       };
 
       await dispatch(placeOrder(orderPayload)).unwrap();
+      orderCompletedRef.current = true;
       setIsOrderSuccess(true);
       dispatch(clearCartOnLogout());
 
