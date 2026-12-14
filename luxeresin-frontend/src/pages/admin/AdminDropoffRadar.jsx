@@ -55,11 +55,19 @@ const buildWhatsAppLink = (lead) => {
     const amountText = lead.cartTotal
         ? ` of ₹${Number(lead.cartTotal).toLocaleString('en-IN')}`
         : '';
+    const checkoutUrl =
+        typeof window !== 'undefined' ? `${window.location.origin}/checkout` : '';
 
-    const message =
-        lead.stage === 'COD_BLOCKED'
-            ? `Hi ${name}, this is LuxeResin Art Studio. We noticed your order${amountText} couldn't go through on COD. Would you like assistance completing it via UPI / Razorpay with insured delivery?`
-            : `Hi ${name}, this is LuxeResin Art Studio. We noticed your checkout${amountText} didn't go through. Need any help completing your handcrafted resin order?`;
+    let message;
+    if (lead.stage === 'COD_BLOCKED') {
+        message = `Hi ${name}, this is LuxeResin Art Studio. We noticed your order${amountText} couldn't go through on COD. You can complete it securely via UPI / Card with insured pan-India delivery here: ${checkoutUrl} — Need any help?`;
+    } else if (lead.stage === 'CHECKOUT_ABANDONED') {
+        message = `Hi ${name}, this is LuxeResin Art Studio. We noticed you left your handcrafted resin order${amountText} at checkout. Your cart is still saved here: ${checkoutUrl} — Let us know if you need any help!`;
+    } else if (lead.stage === 'WALLET_INSUFFICIENT') {
+        message = `Hi ${name}, this is LuxeResin Art Studio. Your LuxeResin Pay balance was slightly short for your order${amountText}. You can add funds or pay via UPI / Card here: ${checkoutUrl}`;
+    } else {
+        message = `Hi ${name}, this is LuxeResin Art Studio. We noticed your payment${amountText} didn't go through. Your items are still reserved — you can complete your order easily here: ${checkoutUrl} or reply if you need assistance!`;
+    }
 
     return `https://wa.me/91${clean10}?text=${encodeURIComponent(message)}`;
 };
