@@ -14,6 +14,10 @@ const markRtoSchema = Joi.object({
         .default('Customer refused COD delivery at doorstep'),
 });
 
+const unblockCodSchema = Joi.object({
+    resetRtoCount: Joi.boolean().default(true),
+});
+
 const rtoController = {
     // PATCH /api/v1/auth/admin/orders/:id/rto
     async markOrderRto(req, res, next) {
@@ -172,6 +176,101 @@ const rtoController = {
                     : `Order marked RTO (Customer RTO count: ${customerRisk.rtoCount}/${threshold}).`,
                 data: updatedOrder,
                 customerRisk,
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+
+    // GET /api/v1/auth/admin/cod-risk/blocked-users
+    async getBlockedCodUsers(req, res, next) {
+        try {
+            const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+            const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 15));
+            const skip = (page - 1) * limit;
+
+            // Hits User partial B-Tree index { codBlocked: 1 } directly (Zero full collection scan)
+            const filter = { codBlocked: true };
+
+            const [users, totalBlocked] = await Promise.all([
+                User.find(filter)
+                    .select(
+                        'full_name email address.phone address.city address.pincode rtoCount codBlocked codBlockedReason updatedAt'
+                    )
+                    .sort({ updatedAt: -1 })
+                    .skip(skip)
+                    .limit(limit)
+                    .lean()
+                    .maxTimeMS(3000),
+                User.countDocuments(filter).maxTimeMS(3000),
+            ]);
+
+            return res.status(200).json({
+                success: true,
+                data: users,
+                meta: {
+                    totalBlocked,
+                    currentPage: page,
+                    totalPages: Math.max(1, Math.ceil(totalBlocked / limit)),
+                    limit,
+                },
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+
+    // PATCH /api/v1/auth/admin/cod-risk/users/:userId/unblock
+    async unblockUserCod(req, res, next) {
+        try {
+            const { userId } = req.params;
+            if (!mongoose.Types.ObjectId.isValid(userId)) {
+                return next(CustomErrorHandler.badRequest('Invalid user ID format.'));
+            }
+
+            const { error, value } = unblockCodSchema.validate(req.body || {}, {
+                stripUnknown: true,
+            });
+            if (error) {
+                return next(CustomErrorHandler.badRequest(error.details[0].message));
+            }
+
+            const updatePayload = {
+                codBlocked: false,
+                codBlockedReason: '',
+                ...(value.resetRtoCount ? { rtoCount: 0 } : {}),
+            };
+
+            // Atomic conditional unblock (double-click safe)
+            const updatedUser = await User.findOneAndUpdate(
+                { _id: userId, codBlocked: true },
+                { $set: updatePayload },
+                { returnDocument: 'after' }
+            )
+                .select('full_name email rtoCount codBlocked codBlockedReason')
+                .lean()
+                .maxTimeMS(3000);
+
+            if (!updatedUser) {
+                const existing = await User.findById(userId)
+                    .select('codBlocked')
+                    .lean()
+                    .maxTimeMS(2500);
+
+                if (!existing) {
+                    return next(CustomErrorHandler.notFound('Customer account not found.'));
+                }
+                return next(
+                    CustomErrorHandler.badRequest('COD is already active for this customer.')
+                );
+            }
+
+            return res.status(200).json({
+                success: true,
+                message: value.resetRtoCount
+                    ? `COD unblocked and RTO count reset for ${updatedUser.full_name}.`
+                    : `COD unblocked for ${updatedUser.full_name} (RTO history kept).`,
+                data: updatedUser,
             });
         } catch (err) {
             return next(err);

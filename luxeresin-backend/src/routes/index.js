@@ -183,6 +183,8 @@ router.get("/order/all", auth, admin, orderController.allOrders);
 router.put("/order/:id/status", auth, admin, orderController.updateStatus);
 router.patch('/admin/orders/:id/shipment', auth, admin, orderController.updateShipment);
 router.patch('/admin/orders/:id/rto', auth, admin, rtoController.markOrderRto);
+router.get('/admin/cod-risk/blocked-users', auth, admin, rtoController.getBlockedCodUsers);
+router.patch('/admin/cod-risk/users/:userId/unblock', auth, admin, rtoController.unblockUserCod);
 // Zero-Buffer Streaming PDF Invoice (IDOR + Rate-Limit Protected; works for both Owner & Admin)
 router.get(
     '/order/:id/invoice', auth, invoiceRateLimiter, invoiceController.downloadOrderInvoice

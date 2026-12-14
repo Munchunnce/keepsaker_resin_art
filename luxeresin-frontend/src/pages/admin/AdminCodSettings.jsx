@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo } from 'react';
 import { useSelector } from 'react-redux';
 import axiosInstance from '../../services/axiosInstance';
 import toast from 'react-hot-toast';
+import BlockedCodAccountsCard from './BlockedCodAccountsCard';
 
 const MAX_BLOCKED_PINCODES = 500;
 const PINCODE_REGEX = /^[0-9]{6}$/;
@@ -609,6 +610,8 @@ const AdminCodSettings = () => {
                     </button>
                 </div>
             </form>
+            {/* BLOCKED COD CUSTOMERS & 1-CLICK UNBLOCK */}
+            <BlockedCodAccountsCard />
         </div>
     );
 };
