@@ -4,6 +4,7 @@ import { fetchProducts } from "../features/products/productSlice";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import toast from "react-hot-toast";
 import { addToCart } from "../features/cart/cartSlice";
+import WishlistHeartButton from "../components/wishlist/WishlistHeartButton";
 
 // Component ke bahar rakha taaki har render par recreate na ho
 const SkeletonLoader = () => (
@@ -310,6 +311,11 @@ const Shop = () => {
                                 Sold Out
                               </div>
                             )}
+
+                            {/* FLOATING COLLECTOR'S VAULT HEART */}
+                            <div className="absolute top-3 right-3 z-10">
+                              <WishlistHeartButton product={product} />
+                            </div>
                           </div>
 
                           {/* Content Box */}

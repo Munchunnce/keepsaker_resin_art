@@ -6,6 +6,7 @@ import orderReducer from '../features/order/orderSlice';
 import customArtReducer from '../features/customArt/customArtSlice';
 import couponReducer from '../features/coupon/couponSlice';
 import categoryReducer from '../features/category/categorySlice';
+import wishlistReducer from '../features/wishlist/wishlistSlice';
 
 
 const store = configureStore({
@@ -17,6 +18,7 @@ const store = configureStore({
         customArt: customArtReducer,
         coupon: couponReducer,
         category: categoryReducer,
+        wishlist: wishlistReducer,
     },
     // PRO-SECURITY FIX: Production mein React DevTools block kar do!
     // devTools: import.meta.env.VITE_NODE_ENV !== 'production',

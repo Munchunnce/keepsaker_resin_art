@@ -7,6 +7,7 @@ import toast from "react-hot-toast";
 const Navbar = () => {
   const { isAuthenticated, user } = useSelector((state) => state.auth);
   const totalCartItems = useSelector((state) => state.cart.totalQuantity) || 0;
+  const totalWishlistItems = useSelector((state) => state.wishlist?.itemIds?.length) || 0;
 
   const dispatch = useDispatch();
   const navigate = useNavigate();
@@ -151,6 +152,33 @@ const Navbar = () => {
                       ✦ LuxeResin Pay
                     </Link>
 
+                    {/* COLLECTOR'S VAULT (WISHLIST) BUTTON */}
+                    <Link
+                      to="/wishlist"
+                      aria-label="Collector's Vault"
+                      title="Collector's Vault (Wishlist)"
+                      className="relative p-2 text-gray-400 hover:text-rose-400 transition-colors"
+                    >
+                      <svg
+                        className="w-5 h-5"
+                        fill={totalWishlistItems > 0 ? "currentColor" : "none"}
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="2"
+                          d="M21 8.25c0-2.485-2.099-4.5-4.688-4.5-1.935 0-3.597 1.126-4.312 2.733-.715-1.607-2.377-2.733-4.313-2.733C5.1 3.75 3 5.765 3 8.25c0 7.22 9 12 9 12s9-4.78 9-12z"
+                        />
+                      </svg>
+                      {totalWishlistItems > 0 && (
+                        <span className="absolute top-0 right-0 inline-flex items-center justify-center w-4 h-4 text-[9px] font-black text-black transform translate-x-1/4 -translate-y-1/4 bg-[#FCF6BA] rounded-full shadow-[0_0_10px_rgba(212,175,55,0.6)]">
+                          {totalWishlistItems}
+                        </span>
+                      )}
+                    </Link>
+
                     {/* CART BUTTON */}
                     <Link
                       to="/cart"
@@ -182,6 +210,33 @@ const Navbar = () => {
               </>
             ) : (
               <>
+              {/* COLLECTOR'S VAULT (WISHLIST) BUTTON */}
+                    <Link
+                      to="/wishlist"
+                      aria-label="Collector's Vault"
+                      title="Collector's Vault (Wishlist)"
+                      className="relative p-2 text-gray-400 hover:text-rose-400 transition-colors"
+                    >
+                      <svg
+                        className="w-5 h-5"
+                        fill={totalWishlistItems > 0 ? "currentColor" : "none"}
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="2"
+                          d="M21 8.25c0-2.485-2.099-4.5-4.688-4.5-1.935 0-3.597 1.126-4.312 2.733-.715-1.607-2.377-2.733-4.313-2.733C5.1 3.75 3 5.765 3 8.25c0 7.22 9 12 9 12s9-4.78 9-12z"
+                        />
+                      </svg>
+                      {totalWishlistItems > 0 && (
+                        <span className="absolute top-0 right-0 inline-flex items-center justify-center w-4 h-4 text-[9px] font-black text-black transform translate-x-1/4 -translate-y-1/4 bg-[#FCF6BA] rounded-full shadow-[0_0_10px_rgba(212,175,55,0.6)]">
+                          {totalWishlistItems}
+                        </span>
+                      )}
+                    </Link>
+
                 <Link
                   to="/login"
                   className="text-[10px] font-black uppercase tracking-[0.18em] text-gray-300 hover:text-[#D4AF37] transition-colors whitespace-nowrap"
@@ -200,6 +255,33 @@ const Navbar = () => {
 
           {/* RIGHT: MOBILE & TABLET CART + HAMBURGER BUTTON (< 1024px) */}
           <div className="flex lg:hidden items-center space-x-3">
+            {!isAdmin && (
+              <Link
+                to="/wishlist"
+                onClick={closeMobileMenu}
+                className="relative p-2 text-gray-300 hover:text-rose-400 transition-colors"
+                aria-label="Collector's Vault"
+              >
+                <svg
+                  className="w-5 h-5"
+                  fill={totalWishlistItems > 0 ? "currentColor" : "none"}
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth="2"
+                    d="M21 8.25c0-2.485-2.099-4.5-4.688-4.5-1.935 0-3.597 1.126-4.312 2.733-.715-1.607-2.377-2.733-4.313-2.733C5.1 3.75 3 5.765 3 8.25c0 7.22 9 12 9 12s9-4.78 9-12z"
+                  />
+                </svg>
+                {totalWishlistItems > 0 && (
+                  <span className="absolute top-0 right-0 inline-flex items-center justify-center w-4 h-4 text-[9px] font-black text-black transform translate-x-1/4 -translate-y-1/4 bg-[#FCF6BA] rounded-full">
+                    {totalWishlistItems}
+                  </span>
+                )}
+              </Link>
+            )}
             {isAuthenticated && !isAdmin && (
               <Link
                 to="/cart"

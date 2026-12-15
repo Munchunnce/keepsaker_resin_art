@@ -42,6 +42,12 @@ import ContactUs from './pages/legal/ContactUs.jsx';
 import AdminCodSettings from './pages/admin/AdminCodSettings.jsx';
 import AdminDropoffRadar from './pages/admin/AdminDropoffRadar.jsx';
 
+//wishlist
+import { syncGuestWishlist, setWishlistLive } from './features/wishlist/wishlistSlice';
+import { createAuthenticatedSocket } from './utils/socket';
+import Wishlist from './pages/Wishlist.jsx';
+import SharedWishlist from './pages/SharedWishlist.jsx';
+
 // Har route change par page ko automatically top par scroll karega
 const ScrollToTop = () => {
     const { pathname } = useLocation();
@@ -76,6 +82,10 @@ function App() {
     const dispatch = useDispatch();
     const { isAuthenticated, user } = useSelector((state) => state.auth);
 
+    
+    const userData = user?.user || user?.data || user;
+    const isAdmin = userData?.role?.toLowerCase() === 'admin';
+    
     useEffect(() => {
         dispatch(verifyAuthStatus());
     }, [dispatch]);
@@ -83,8 +93,25 @@ function App() {
     useEffect(() => {
         if (isAuthenticated) {
             dispatch(fetchCart());
+            if (!isAdmin) {
+                dispatch(syncGuestWishlist());
+            }
         }
-    }, [dispatch, isAuthenticated]);
+    }, [dispatch, isAuthenticated, isAdmin]);
+
+    // Multi-Device Private Collector's Vault Sync
+    useEffect(() => {
+        if (!isAuthenticated || isAdmin) return;
+        const socket = createAuthenticatedSocket();
+        socket.on('wishlist-updated', (payload) => {
+            if (payload) {
+                dispatch(setWishlistLive(payload));
+            }
+        });
+        return () => {
+            socket.disconnect();
+        };
+    }, [dispatch, isAuthenticated, isAdmin]);
 
     return (
         <Router>
@@ -112,6 +139,8 @@ function App() {
                 <Route path="/refund-policy" element={<RefundPolicy />} />
                 <Route path="/shipping-policy" element={<ShippingPolicy />} />
                 <Route path="/contact-us" element={<ContactUs />} />
+                <Route path="/wishlist" element={<Wishlist />} />
+                <Route path="/vault/:token" element={<SharedWishlist />} />
 
                 {/* 🔒 PROTECTED ROUTES (Sirf logged-in users ke liye) */}
                 <Route element={<ProtectedRoute />}>
