@@ -2,7 +2,8 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import { loadRazorpayScript } from "../utils/loadRazorpay";
-import { placeOrder } from "../features/order/orderSlice";
+// import { placeOrder } from "../features/order/orderSlice";
+import StockConflictModal from "../components/checkout/StockConflictModal";
 import { clearCartOnLogout, fetchCart } from "../features/cart/cartSlice";
 import axiosInstance from "../services/axiosInstance";
 import WalletPinModal from "../components/wallet/WalletPinModal";
@@ -95,6 +96,10 @@ const Checkout = () => {
   const [walletLoading, setWalletLoading] = useState(true);
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinModalMode, setPinModalMode] = useState("PAY");
+
+  const [stockConflicts, setStockConflicts] = useState([]);
+  const [stockModalOpen, setStockModalOpen] = useState(false);
+  const [syncingStock, setSyncingStock] = useState(false);
 
   const {
     cart,
@@ -363,6 +368,63 @@ const Checkout = () => {
       .catch(() => {});
   }, [codBlockReason, items.length, total, formData.phone]);
 
+  // Structured 409 INSUFFICIENT_STOCK pakad kar Luxury Inventory Popup kholta hai
+  const handleStockConflictError = (err) => {
+    const data = err?.response?.data;
+    if (
+      data?.code === "INSUFFICIENT_STOCK" &&
+      Array.isArray(data?.conflicts) &&
+      data.conflicts.length > 0
+    ) {
+      setPinModalOpen(false);
+      setStockConflicts(data.conflicts);
+      setStockModalOpen(true);
+      return true;
+    }
+    return false;
+  };
+
+  // Check karein kya bag ke saare items sold out ho chuke hain
+  const allCartItemsSoldOut = useMemo(() => {
+    if (!items.length || !stockConflicts.length) return false;
+    const soldOutSet = new Set(
+      stockConflicts
+        .filter((c) => c.isSoldOut || Number(c.availableStock) <= 0)
+        .map((c) => String(c.productId))
+    );
+    return items.every((it) =>
+      soldOutSet.has(String(it?.product?._id || it?.product || ""))
+    );
+  }, [items, stockConflicts]);
+
+  // 1-Click Bag Sync Handler (Zero Back-Navigation)
+  const handleSyncBagWithVault = async () => {
+    if (syncingStock) return;
+    try {
+      setSyncingStock(true);
+      const res = await axiosInstance.post("/cart/sync-stock");
+      const syncedItems = res.data?.data?.items || [];
+
+      // Redux cart ko live stock ke saath update karo + naya idempotency key banao
+      await dispatch(fetchCart()).unwrap();
+      checkoutAttemptKeyRef.current = crypto.randomUUID();
+      setStockModalOpen(false);
+      setStockConflicts([]);
+
+      if (syncedItems.length === 0) {
+        toast.success("Sold-out items removed. Exploring fresh resin artifacts ✨");
+        navigate("/products");
+        return;
+      }
+
+      toast.success("Bag updated to live vault stock — you can complete payment now ✨");
+    } catch (err) {
+      toast.error(getErrorMessage(err, "Failed to sync bag with live stock."));
+    } finally {
+      setSyncingStock(false);
+    }
+  };
+  
   // LUXERESIN PAY — 6-DIGIT PIN AUTHORIZATION CALLBACK
   const handleWalletCheckoutConfirm = async (walletPin) => {
     const cleanAddress = pendingAddressRef.current || getSanitizedAddress();
@@ -388,10 +450,11 @@ const Checkout = () => {
       );
       navigate("/my-orders");
     } catch (err) {
+      setProcessingPayment(false);
+      if (handleStockConflictError(err)) return;
       toast.error(
         getErrorMessage(err, "LuxeResin Pay checkout failed. Please try again.")
       );
-      setProcessingPayment(false);
     }
   };
 
@@ -586,14 +649,16 @@ const Checkout = () => {
       });
       rzpWindow.open();
     } catch (error) {
-      toast.error(getErrorMessage(error, "Failed to initiate payment."));
       setProcessingPayment(false);
+      if (handleStockConflictError(error)) return;
+      toast.error(getErrorMessage(error, "Failed to initiate payment."));
     }
   };
 
   // 2. Final Order Execution (COD — 100% Untouched)
   const executeOrderPlacement = async (cleanAddress) => {
     try {
+      setProcessingPayment(true);
       const orderPayload = {
         shippingAddress: cleanAddress,
         paymentMethod: "COD",
@@ -601,7 +666,7 @@ const Checkout = () => {
         utrNumber: null,
       };
 
-      await dispatch(placeOrder(orderPayload)).unwrap();
+      await axiosInstance.post("/order/checkout", orderPayload);
       orderCompletedRef.current = true;
       setIsOrderSuccess(true);
       dispatch(clearCartOnLogout());
@@ -609,6 +674,8 @@ const Checkout = () => {
       toast.success("Order Placed Successfully! 🎉");
       navigate("/my-orders");
     } catch (error) {
+      setProcessingPayment(false);
+      if (handleStockConflictError(error)) return;
       toast.error(getErrorMessage(error, "Failed to process order."));
     }
   };
@@ -1142,6 +1209,20 @@ const Checkout = () => {
           await refreshWallet();
           setPinModalMode("PAY");
           setPinModalOpen(true);
+        }}
+      />
+
+      {/* LUXURY LIVE INVENTORY CONFLICT POPUP */}
+      <StockConflictModal
+        isOpen={stockModalOpen}
+        onClose={() => setStockModalOpen(false)}
+        conflicts={stockConflicts}
+        syncing={syncingStock}
+        allCartItemsSoldOut={allCartItemsSoldOut}
+        onSyncAndContinue={handleSyncBagWithVault}
+        onReviewBag={() => {
+          setStockModalOpen(false);
+          navigate("/cart");
         }}
       />
     </div>
