@@ -7,6 +7,10 @@ import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 import { reconcilePendingOnlineOrders } from '../payment/paymentController.js';
 import { evaluateCodEligibility } from '../../utils/codRiskGuard.js';
 import sendEmail from '../../utils/sendEmail.js';
+import {
+    deductStockForOrderItems,
+    restoreStockForOrderItems,
+} from '../../utils/inventoryGuard.js';
 
 // Allowed Order State-Machine Transitions (Admin panel accidental rollback guard)
 const ALLOWED_STATUS_TRANSITIONS = {
@@ -64,12 +68,12 @@ const emitOrderPrivateUpdate = (io, orderDoc, eventName = 'order-status-updated'
     }
 };
 
-// DSA Optimization: Single $in batch query + O(1) Map lookup (eliminates N+1 DB calls)
+// DSA Optimization: Single $in batch query + O(1) Map lookup + combined per-product stock check
 const buildOrderItemsFromCart = async (cartItems, session = null) => {
     const productIds = [...new Set(cartItems.map((item) => item.product.toString()))];
 
     const productQuery = Product.find({ _id: { $in: productIds } })
-        .select('name images basePrice discountPrice sizes addons isActive inStock')
+        .select('name images basePrice discountPrice sizes addons isActive inStock stock')
         .lean()
         .maxTimeMS(3000);
 
@@ -80,17 +84,36 @@ const buildOrderItemsFromCart = async (cartItems, session = null) => {
     const products = await productQuery;
     const productMap = new Map(products.map((p) => [p._id.toString(), p]));
 
-    let itemsTotal = 0;
-    const orderItems = [];
-
+    // Same product ke alag sizes/colors ka combined stock check
+    const requestedQtyByProduct = new Map();
     for (const item of cartItems) {
-        const product = productMap.get(item.product.toString());
+        const pid = item.product.toString();
+        const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+        requestedQtyByProduct.set(pid, (requestedQtyByProduct.get(pid) || 0) + qty);
+    }
 
+    for (const [pid, totalQty] of requestedQtyByProduct.entries()) {
+        const product = productMap.get(pid);
         if (!product || !product.isActive || !product.inStock) {
             throw CustomErrorHandler.badRequest(
                 `Sorry, ${product ? product.name : 'an item'} is out of stock or unavailable.`
             );
         }
+        const availableStock = Math.max(0, Number(product.stock ?? 0));
+        if (availableStock < totalQty) {
+            throw CustomErrorHandler.badRequest(
+                availableStock === 0
+                    ? `Sorry, ${product.name} is currently out of stock.`
+                    : `Only ${availableStock} unit(s) of ${product.name} available in stock.`
+            );
+        }
+    }
+
+    let itemsTotal = 0;
+    const orderItems = [];
+
+    for (const item of cartItems) {
+        const product = productMap.get(item.product.toString());
 
         const basePrice = Number(product.basePrice) || 0;
         const discountPrice = Number(product.discountPrice) || 0;
@@ -292,6 +315,9 @@ const orderController = {
                             throw CustomErrorHandler.badRequest('Invalid order payable amount.');
                         }
 
+                        // Wallet debit se PEHLE atomic stock lock (oversell hone par transaction auto-abort)
+                        await deductStockForOrderItems(orderItems, { session });
+
                         const newOrderId = new mongoose.Types.ObjectId();
 
                         // User-scoped debit idempotency key (zero cross-user collision risk)
@@ -336,6 +362,8 @@ const orderController = {
                                     invoiceNumber,
                                     invoiceGeneratedAt: new Date(),
                                     orderStatus: 'PLACED',
+                                    stockDeducted: true,
+                                    stockRestored: false,
                                 },
                             ],
                             { session }
@@ -460,8 +488,9 @@ const orderController = {
             const taxAmount = 0;
             const finalTotal = finalSubtotal + shippingCharge + taxAmount;
 
-            // Step 2: BACKEND COD RISK GUARD (Coupon claim hone se PEHLE — zero coupon burn)
+            // Step 2: BACKEND COD RISK GUARD (Coupon & Stock claim hone se PEHLE)
             let codCouponClaimed = false;
+            let codStockDeducted = false;
             let invoiceNumber;
             let invoiceGeneratedAt = null;
 
@@ -511,31 +540,54 @@ const orderController = {
                     codCouponClaimed = true;
                 }
 
-                // COD confirm ho chuka hai -> sequential IST invoice number assign karein
-                invoiceNumber = await Counter.getNextInvoiceNumber();
-                invoiceGeneratedAt = new Date();
+                // Oversell-proof atomic stock deduction (fail hone par coupon bhi release hoga)
+                try {
+                    await deductStockForOrderItems(orderItems);
+                    codStockDeducted = true;
+                } catch (stockErr) {
+                    if (codCouponClaimed && validCoupon) {
+                        await Coupon.updateOne(
+                            { _id: validCoupon._id },
+                            { $pull: { usedBy: req.user._id } }
+                        ).catch(() => {});
+                    }
+                    return next(stockErr);
+                }
             }
-
-            const newOrder = new Order({
-                user: req.user._id,
-                orderItems,
-                shippingAddress: value.shippingAddress,
-                itemsTotal,
-                shippingCharge,
-                taxAmount,
-                discountAmount,
-                finalTotal,
-                couponCode: validCoupon ? validCoupon.code : null,
-                paymentMethod: value.paymentMethod,
-                orderStatus: 'PLACED',
-                utrNumber: value.utrNumber || null,
-                ...(invoiceNumber ? { invoiceNumber, invoiceGeneratedAt } : {}),
-            });
 
             let savedOrder;
             try {
+                if (value.paymentMethod === 'COD') {
+                    // COD + Stock confirm ho chuka hai -> sequential IST invoice number assign karein
+                    invoiceNumber = await Counter.getNextInvoiceNumber();
+                    invoiceGeneratedAt = new Date();
+                }
+
+                const newOrder = new Order({
+                    user: req.user._id,
+                    orderItems,
+                    shippingAddress: value.shippingAddress,
+                    itemsTotal,
+                    shippingCharge,
+                    taxAmount,
+                    discountAmount,
+                    finalTotal,
+                    couponCode: validCoupon ? validCoupon.code : null,
+                    paymentMethod: value.paymentMethod,
+                    orderStatus: 'PLACED',
+                    utrNumber: value.utrNumber || null,
+                    stockDeducted: codStockDeducted,
+                    stockRestored: false,
+                    ...(invoiceNumber ? { invoiceNumber, invoiceGeneratedAt } : {}),
+                });
+
                 savedOrder = await newOrder.save();
             } catch (saveErr) {
+                if (codStockDeducted) {
+                    await restoreStockForOrderItems(orderItems).catch((rbErr) => {
+                        console.error('⚠️ COD order save rollback stock restore failed:', rbErr.message);
+                    });
+                }
                 if (codCouponClaimed && validCoupon) {
                     await Coupon.updateOne(
                         { _id: validCoupon._id },
@@ -747,7 +799,7 @@ const orderController = {
         }
     },
 
-    // 4. UPDATE ORDER STATUS (Admin — State-Transition Guard + Auto ACID Refund on Cancel)
+    // 4. UPDATE ORDER STATUS (Admin — State-Transition Guard + Auto ACID Refund & Stock Restore on Cancel)
     async updateStatus(req, res, next) {
         try {
             const { id } = req.params;
@@ -803,7 +855,7 @@ const orderController = {
             let refundedWallet = null;
             let updatedOrder = null;
 
-            // Admin cancelling a prepaid order -> ACID atomic instant wallet refund
+            // Admin cancelling a prepaid order -> ACID atomic instant wallet refund + stock restore
             const shouldAutoRefund =
                 value.orderStatus === 'CANCELLED' &&
                 existingOrder.paymentStatus === 'COMPLETED' &&
@@ -836,6 +888,15 @@ const orderController = {
                             );
                         }
 
+                        let needsSave = false;
+
+                        // Double-restore-safe stock restoration
+                        if (order.stockDeducted && !order.stockRestored) {
+                            await restoreStockForOrderItems(order.orderItems, { session });
+                            order.stockRestored = true;
+                            needsSave = true;
+                        }
+
                         const refundPaise = Math.round(Number(order.finalTotal) * 100);
                         if (refundPaise > 0) {
                             const refundResult = await walletService.creditRefundToWallet({
@@ -852,6 +913,10 @@ const orderController = {
                             order.paymentStatus = 'REFUNDED';
                             order.refundStatus = 'REFUNDED_TO_WALLET';
                             order.refundTransactionId = refundResult.transaction._id;
+                            needsSave = true;
+                        }
+
+                        if (needsSave) {
                             await order.save({ session });
                         }
                     });
@@ -886,6 +951,35 @@ const orderController = {
                     { $set: updatePayload },
                     { returnDocument: 'after' }
                 ).populate('user', 'full_name name email');
+
+                // COD Admin Cancel -> Atomic double-restore-safe stock restoration
+                if (updatedOrder?.orderStatus === 'CANCELLED') {
+                    const claimedRestore = await Order.findOneAndUpdate(
+                        {
+                            _id: updatedOrder._id,
+                            stockDeducted: true,
+                            stockRestored: { $ne: true },
+                        },
+                        { $set: { stockRestored: true } },
+                        { returnDocument: 'after' }
+                    )
+                        .select('orderItems')
+                        .lean();
+
+                    if (claimedRestore) {
+                        try {
+                            await restoreStockForOrderItems(claimedRestore.orderItems);
+                            updatedOrder.stockRestored = true;
+                        } catch (restoreErr) {
+                            // Restore fail hone par flag revert kar dein
+                            await Order.updateOne(
+                                { _id: updatedOrder._id },
+                                { $set: { stockRestored: false } }
+                            ).catch(() => {});
+                            console.error('⚠️ Admin cancel stock restore failed:', restoreErr.message);
+                        }
+                    }
+                }
             }
 
             // PRIVATE SOCKET ROOMS ONLY
@@ -912,7 +1006,7 @@ const orderController = {
         }
     },
 
-    // 5. CANCEL ORDER + INSTANT ACID WALLET REFUND (Customer)
+    // 5. CANCEL ORDER + INSTANT ACID WALLET REFUND + STOCK RESTORE (Customer)
     async cancelOrder(req, res, next) {
         try {
             const { id } = req.params;
@@ -974,9 +1068,18 @@ const orderController = {
                         );
                     }
 
+                    let needsSave = false;
+
+                    // Double-restore-safe stock restoration (Unpaid ONLINE orders par stockDeducted false hoga -> skip)
+                    if (order.stockDeducted && !order.stockRestored) {
+                        await restoreStockForOrderItems(order.orderItems, { session });
+                        order.stockRestored = true;
+                        needsSave = true;
+                    }
+
                     if (order.paymentStatus === 'PENDING') {
                         order.paymentStatus = 'FAILED';
-                        await order.save({ session });
+                        needsSave = true;
                     } else if (
                         order.paymentStatus === 'COMPLETED' &&
                         order.refundStatus !== 'REFUNDED_TO_WALLET'
@@ -1000,8 +1103,12 @@ const orderController = {
                             order.paymentStatus = 'REFUNDED';
                             order.refundStatus = 'REFUNDED_TO_WALLET';
                             order.refundTransactionId = refundResult.transaction._id;
-                            await order.save({ session });
+                            needsSave = true;
                         }
+                    }
+
+                    if (needsSave) {
+                        await order.save({ session });
                     }
 
                     cancelledOrderId = order._id;
@@ -1071,6 +1178,7 @@ const orderController = {
             return next(err);
         }
     },
+
     // 6. UPDATE SHIPMENT / AWB TRACKING (Admin — Auto-Ship + Socket + Dispatch Email)
     async updateShipment(req, res, next) {
         try {

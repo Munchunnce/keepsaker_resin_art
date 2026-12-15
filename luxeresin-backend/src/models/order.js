@@ -149,6 +149,15 @@ const orderSchema = new mongoose.Schema(
             trim: true,
             maxLength: 200,
             default: ''
+        },
+        // --- INVENTORY AUDIT FLAGS (Zero Double-Deduct / Zero Fake-Restore) ---
+        stockDeducted: {
+            type: Boolean,
+            default: false
+        },
+        stockRestored: {
+            type: Boolean,
+            default: false
         }
     },
     {

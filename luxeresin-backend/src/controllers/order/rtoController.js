@@ -1,7 +1,8 @@
 import mongoose from 'mongoose';
 import Joi from 'joi';
-import { Order, User, StoreSettings, Product } from '../../models/index.js';
+import { Order, User, StoreSettings } from '../../models/index.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
+import { restoreStockForOrderItems } from '../../utils/inventoryGuard.js';
 
 const markRtoSchema = Joi.object({
     reason: Joi.string()
@@ -85,36 +86,35 @@ const rtoController = {
                 );
             }
 
-            // 2. Atomic Product Stock Restoration (Double-click safe)
+            // 2. Atomic Double-Restore-Safe Stock Restoration + inStock Sync
             let stockRestoredUnits = 0;
             if (
                 value.restoreStock &&
                 Array.isArray(updatedOrder.orderItems) &&
                 updatedOrder.orderItems.length > 0
             ) {
-                const qtyByProductId = new Map();
+                const restoreClaim = await Order.findOneAndUpdate(
+                    { _id: updatedOrder._id, stockRestored: { $ne: true } },
+                    { $set: { stockRestored: true } },
+                    { returnDocument: 'after' }
+                )
+                    .select('orderItems')
+                    .lean()
+                    .maxTimeMS(3000);
 
-                for (const item of updatedOrder.orderItems) {
-                    const pid = item?.productId ? String(item.productId) : '';
-                    const qty = Math.max(0, Number(item?.quantity || 0));
-                    if (pid && mongoose.Types.ObjectId.isValid(pid) && qty > 0) {
-                        qtyByProductId.set(pid, (qtyByProductId.get(pid) || 0) + qty);
-                        stockRestoredUnits += qty;
+                if (restoreClaim) {
+                    try {
+                        stockRestoredUnits = await restoreStockForOrderItems(
+                            restoreClaim.orderItems
+                        );
+                        updatedOrder.stockRestored = true;
+                    } catch (restoreErr) {
+                        await Order.updateOne(
+                            { _id: updatedOrder._id },
+                            { $set: { stockRestored: false } }
+                        ).catch(() => {});
+                        console.error('⚠️ RTO stock restore failed:', restoreErr.message);
                     }
-                }
-
-                if (qtyByProductId.size > 0) {
-                    const bulkOps = Array.from(qtyByProductId.entries()).map(
-                        ([productId, qty]) => ({
-                            updateOne: {
-                                filter: { _id: productId },
-                                update: { $inc: { stock: qty } },
-                                $set: { inStock: true },
-                            },
-                        })
-                    );
-
-                    await Product.bulkWrite(bulkOps, { ordered: false });
                 }
             }
 
@@ -187,7 +187,7 @@ const rtoController = {
                 }
             }
 
-            // 5. Live Socket Sync (Admin Room + Customer Room)
+            // 5. Live Socket Sync (Admin Room + Private Customer Room)
             try {
                 const io = req.app?.get('io');
                 if (io) {

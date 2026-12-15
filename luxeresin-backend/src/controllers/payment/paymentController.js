@@ -2,6 +2,10 @@ import mongoose from 'mongoose';
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import { Order, Cart, Coupon, CheckoutDropoff } from '../../models/index.js';
+import {
+    assertStockAvailable,
+    deductStockForOrderItems,
+} from '../../utils/inventoryGuard.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 import sendEmail from '../../utils/sendEmail.js';
 
@@ -89,6 +93,7 @@ export const finalizeStandardOrderPayment = async ({
                         razorpayOrderId: razorpayOrderId || preCheck.razorpayOrderId,
                         transactionId: razorpayPaymentId,
                         utrNumber: razorpayPaymentId,
+                        stockDeducted: true,
                     },
                 },
                 { returnDocument: 'after', session }
@@ -98,6 +103,13 @@ export const finalizeStandardOrderPayment = async ({
                 alreadyProcessed = true;
                 finalizedOrderId = preCheck._id;
                 return;
+            }
+
+            if (!preCheck.stockDeducted) {
+                await deductStockForOrderItems(updatedOrder.orderItems, {
+                    session,
+                    allowSoftClamp: true,
+                });
             }
 
             if (updatedOrder.couponCode) {
@@ -334,6 +346,9 @@ const paymentController = {
                     CustomErrorHandler.badRequest('Payment is already completed for this order.')
                 );
             }
+
+            // Razorpay checkout khulne se pehle live stock verify karein
+            await assertStockAvailable(order.orderItems);
 
             const amountInPaise = Math.round(Number(order.finalTotal) * 100);
             if (!Number.isFinite(amountInPaise) || amountInPaise < 100) {
