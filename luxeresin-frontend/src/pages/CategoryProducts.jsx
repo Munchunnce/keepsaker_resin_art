@@ -4,6 +4,7 @@ import axiosInstance from "../services/axiosInstance";
 import toast from "react-hot-toast";
 import { useDispatch, useSelector } from "react-redux";
 import { addToCart } from "../features/cart/cartSlice";
+import WishlistHeartButton from "../components/wishlist/WishlistHeartButton";
 
 const CategoryProducts = () => {
     const { slug } = useParams();
@@ -123,6 +124,16 @@ const CategoryProducts = () => {
                                             className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-90 group-hover:opacity-100"
                                         />
                                         <div className="absolute inset-0 bg-gradient-to-t from-[#0a0a0a] via-transparent to-transparent opacity-60" />
+
+                                        {!product.inStock && (
+                                            <div className="absolute top-3 left-3 bg-red-500/90 text-white text-[10px] font-black px-3 py-1 rounded-sm uppercase tracking-widest backdrop-blur-md">
+                                                Sold Out
+                                            </div>
+                                        )}
+
+                                        <div className="absolute top-3 right-3 z-10">
+                                            <WishlistHeartButton product={product} />
+                                        </div>
                                     </div>
 
                                     <div className="p-6 flex flex-col flex-grow bg-gradient-to-b from-[#0a0a0a] to-[#070707]">

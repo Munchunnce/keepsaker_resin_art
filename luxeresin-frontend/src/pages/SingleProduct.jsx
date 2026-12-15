@@ -123,7 +123,14 @@ const SingleProductView = ({ slug }) => {
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#050505] via-transparent to-transparent opacity-40"></div>
                 {/* FLOATING COLLECTOR'S VAULT HEART */}
-                <div className="absolute top-3 right-3 z-10">
+                <div
+                  className="absolute top-3 right-3 z-20"
+                  onMouseEnter={(e) => {
+                    e.stopPropagation();
+                    setIsZooming(false);
+                  }}
+                  onMouseMove={(e) => e.stopPropagation()}
+                >
                   <WishlistHeartButton product={currentProduct} />
                 </div>
               </div>
@@ -322,35 +329,43 @@ const SingleProductView = ({ slug }) => {
               <div>Lead Time: {currentProduct.leadTimeDays} Days</div>
             </div>
 
-            <button
-              disabled={!currentProduct.inStock}
-              onClick={async () => {
-                if (!isAuthenticated) {
-                  toast.error("Please login to add artifacts to your bag.");
-                  return navigate("/login");
-                }
+              <div className="flex flex-col sm:flex-row gap-3">  
+                <button
+                  disabled={!currentProduct.inStock}
+                  onClick={async () => {
+                    if (!isAuthenticated) {
+                      toast.error("Please login to add artifacts to your bag.");
+                      return navigate("/login");
+                    }
 
-                try {
-                  await dispatch(
-                    addToCart({
-                      productId: currentProduct._id,
-                      quantity: 1,
-                      selectedSize: activeSize?.sizeLabel || "Standard",
-                      selectedColor: activeColor || "Default",
-                      selectedAddons: selectedAddons,
-                    })
-                  ).unwrap();
-                  toast.success(`${currentProduct.name} forged into your vault! 💎`);
-                } catch (err) {
-                  toast.error(err || "Failed to add item to Cart");
-                }
-              }}
-              className="w-full py-5 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-sm font-black uppercase tracking-[0.2em] rounded-sm hover:scale-[1.02] transform transition-all duration-300 disabled:opacity-50 disabled:hover:scale-100 shadow-[0_0_20px_rgba(212,175,55,0.3)] hover:shadow-[0_0_40px_rgba(212,175,55,0.6)] cursor-pointer"
-            >
-              {currentProduct.inStock
-                ? `Add to Vault — ₹${finalPrice.toLocaleString("en-IN")}`
-                : "Currently Unavailable"}
-            </button>
+                    try {
+                      await dispatch(
+                        addToCart({
+                          productId: currentProduct._id,
+                          quantity: 1,
+                          selectedSize: activeSize?.sizeLabel || "Standard",
+                          selectedColor: activeColor || "Default",
+                          selectedAddons: selectedAddons,
+                        })
+                      ).unwrap();
+                      toast.success(`${currentProduct.name} forged into your vault! 💎`);
+                    } catch (err) {
+                      toast.error(err || "Failed to add item to Cart");
+                    }
+                  }}
+                  className="flex-1 py-5 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-sm font-black uppercase tracking-[0.2em] rounded-sm hover:scale-[1.01] transform transition-all duration-300 disabled:opacity-50 disabled:hover:scale-100 shadow-[0_0_20px_rgba(212,175,55,0.3)] hover:shadow-[0_0_40px_rgba(212,175,55,0.6)] cursor-pointer"
+                >
+                  {currentProduct.inStock
+                    ? `Add to Vault — ₹${finalPrice.toLocaleString("en-IN")}`
+                    : "Currently Unavailable"}
+                </button>
+
+                <WishlistHeartButton
+                  product={currentProduct}
+                  variant="pill"
+                  className="py-4 px-5"
+                />
+              </div>
           </div>
         </div>
 

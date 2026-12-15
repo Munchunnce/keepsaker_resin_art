@@ -307,7 +307,7 @@ const Shop = () => {
                             )}
 
                             {!product.inStock && (
-                              <div className="absolute top-3 right-3 bg-red-500/90 text-white text-[9px] font-black px-3 py-1 rounded-sm uppercase tracking-widest backdrop-blur-md">
+                              <div className="absolute top-3 left-3 bg-red-500/90 text-white text-[9px] font-black px-3 py-1 rounded-sm uppercase tracking-widest backdrop-blur-md">
                                 Sold Out
                               </div>
                             )}
