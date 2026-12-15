@@ -30,14 +30,23 @@ export const fetchMyOrders = createAsyncThunk(
     }
 );
 
-// 3. FETCH ALL ORDERS (ADMIN ONLY — Paginated)
+// 3. FETCH ALL ORDERS (ADMIN ONLY — Paginated + Search + Status Filter)
 export const fetchAllOrders = createAsyncThunk(
     'order/fetchAllOrders',
     async (params = {}, { rejectWithValue }) => {
         try {
-            const { page = 1, limit = 10 } = params;
+            const { page = 1, limit = 10, status = 'ALL', search = '' } = params;
+            const queryParams = { page, limit };
+
+            if (status && status !== 'ALL') {
+                queryParams.status = status;
+            }
+            if (typeof search === 'string' && search.trim()) {
+                queryParams.search = search.trim();
+            }
+
             const response = await axiosInstance.get('/order/all', {
-                params: { page, limit },
+                params: queryParams,
             });
             return response.data;
         } catch (error) {
@@ -59,11 +68,22 @@ export const updateOrderStatus = createAsyncThunk(
     }
 );
 
+const DEFAULT_STATUS_COUNTS = {
+    ALL: 0,
+    PLACED: 0,
+    PROCESSING: 0,
+    SHIPPED: 0,
+    DELIVERED: 0,
+    RTO: 0,
+    CANCELLED: 0,
+};
+
 const DEFAULT_ADMIN_META = {
     totalOrders: 0,
     currentPage: 1,
     totalPages: 1,
     limit: 10,
+    statusCounts: DEFAULT_STATUS_COUNTS,
 };
 
 const orderSlice = createSlice({
@@ -139,9 +159,15 @@ const orderSlice = createSlice({
                     : Array.isArray(payload)
                     ? payload
                     : [];
-                state.adminMeta = payload?.meta || {
+                const incomingMeta = payload?.meta || {};
+                state.adminMeta = {
                     ...DEFAULT_ADMIN_META,
-                    totalOrders: state.allOrders.length,
+                    ...incomingMeta,
+                    totalOrders: incomingMeta.totalOrders ?? state.allOrders.length,
+                    statusCounts: {
+                        ...DEFAULT_STATUS_COUNTS,
+                        ...(incomingMeta.statusCounts || {}),
+                    },
                 };
             })
             .addCase(fetchAllOrders.rejected, (state, action) => {

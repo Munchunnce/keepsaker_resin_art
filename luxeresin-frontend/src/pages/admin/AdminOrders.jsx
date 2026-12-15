@@ -8,6 +8,16 @@ import toast from 'react-hot-toast';
 
 const PAGE_LIMIT = 10;
 
+const ORDER_FILTER_TABS = [
+    { key: 'ALL', label: 'All Orders' },
+    { key: 'PLACED', label: 'Placed' },
+    { key: 'PROCESSING', label: 'Crafting' },
+    { key: 'SHIPPED', label: 'Shipped' },
+    { key: 'DELIVERED', label: 'Delivered' },
+    { key: 'RTO', label: 'RTO' },
+    { key: 'CANCELLED', label: 'Cancelled' },
+];
+
 const COURIER_PRESETS = [
     'Delhivery',
     'Blue Dart',
@@ -80,7 +90,7 @@ const getStatusSelectStyle = (status) => {
         case 'CANCELLED':
             return 'bg-red-500/10 text-red-400 border-red-500/30';
         case 'RTO':
-            return 'bg-orange-500/15 text-orange-300 border border-orange-500/40';    
+            return 'bg-orange-500/15 text-orange-300 border border-orange-500/40';
         default:
             return 'bg-[#1a1a1a] text-white border border-white/20';
     }
@@ -97,10 +107,16 @@ const AdminOrders = () => {
     const dispatch = useDispatch();
     const { allOrders, adminMeta, loading } = useSelector((state) => state.order);
     const { user } = useSelector((state) => state.auth);
+
     const [page, setPage] = useState(1);
+    const [statusFilter, setStatusFilter] = useState('ALL');
+    const [searchInput, setSearchInput] = useState('');
+    const [debouncedSearch, setDebouncedSearch] = useState('');
+
     const [updatingId, setUpdatingId] = useState(null);
     const [downloadingInvoiceId, setDownloadingInvoiceId] = useState(null);
-    const pageRef = useRef(page);
+
+    const queryRef = useRef({ page: 1, statusFilter: 'ALL', debouncedSearch: '' });
 
     // AWB & Courier Shipment Modal States
     const [shipmentModalOrder, setShipmentModalOrder] = useState(null);
@@ -118,10 +134,24 @@ const AdminOrders = () => {
     const [submittingRto, setSubmittingRto] = useState(false);
     const [rtoReasonPreset, setRtoReasonPreset] = useState(RTO_REASON_PRESETS[0]);
     const [customRtoReason, setCustomRtoReason] = useState('');
+    const [restoreStockOnRto, setRestoreStockOnRto] = useState(true);
 
     useEffect(() => {
-        pageRef.current = page;
-    }, [page]);
+        queryRef.current = { page, statusFilter, debouncedSearch };
+    }, [page, statusFilter, debouncedSearch]);
+
+    // Debounce search input (350ms) and reset to page 1
+    useEffect(() => {
+        const trimmed = searchInput.trim();
+        if (trimmed === debouncedSearch) return;
+
+        const timer = setTimeout(() => {
+            setDebouncedSearch(trimmed);
+            setPage(1);
+        }, 350);
+
+        return () => clearTimeout(timer);
+    }, [searchInput, debouncedSearch]);
 
     // Close active modal on Escape key
     useEffect(() => {
@@ -143,13 +173,20 @@ const AdminOrders = () => {
     const userData = user?.user || user?.data || user;
     const isAdmin = userData?.role?.toLowerCase() === 'admin';
 
-    // Fetch current page
+    // Fetch current filtered & paginated orders
     useEffect(() => {
         if (!isAdmin) return;
-        dispatch(fetchAllOrders({ page, limit: PAGE_LIMIT }));
-    }, [dispatch, isAdmin, page]);
+        dispatch(
+            fetchAllOrders({
+                page,
+                limit: PAGE_LIMIT,
+                status: statusFilter,
+                search: debouncedSearch,
+            })
+        );
+    }, [dispatch, isAdmin, page, statusFilter, debouncedSearch]);
 
-    // Authenticated private admins_room socket (never reconnects on page change)
+    // Authenticated private admins_room socket (never reconnects on filter/page change)
     useEffect(() => {
         if (!isAdmin) return;
 
@@ -160,7 +197,15 @@ const AdminOrders = () => {
             toast.success(`🚨 New Order Alert! #${shortId} placed just now.`, {
                 style: { background: '#0a0a0a', color: '#D4AF37', border: '1px solid #D4AF37' },
             });
-            dispatch(fetchAllOrders({ page: pageRef.current, limit: PAGE_LIMIT }));
+            const current = queryRef.current;
+            dispatch(
+                fetchAllOrders({
+                    page: current.page,
+                    limit: PAGE_LIMIT,
+                    status: current.statusFilter,
+                    search: current.debouncedSearch,
+                })
+            );
         });
 
         socket.on('order-cancelled-by-customer', (cancelledOrder) => {
@@ -185,6 +230,21 @@ const AdminOrders = () => {
     const safeOrders = Array.isArray(allOrders) ? allOrders : [];
     const totalOrders = adminMeta?.totalOrders ?? safeOrders.length;
     const totalPages = Math.max(1, adminMeta?.totalPages || 1);
+    const statusCounts = adminMeta?.statusCounts || {};
+    const hasActiveFilters = statusFilter !== 'ALL' || Boolean(debouncedSearch);
+
+    const handleTabSelect = (nextStatus) => {
+        if (nextStatus === statusFilter) return;
+        setStatusFilter(nextStatus);
+        setPage(1);
+    };
+
+    const handleResetFilters = () => {
+        setStatusFilter('ALL');
+        setSearchInput('');
+        setDebouncedSearch('');
+        setPage(1);
+    };
 
     const openShipmentModal = (order) => {
         if (!order) return;
@@ -215,7 +275,14 @@ const AdminOrders = () => {
             setUpdatingId(orderId);
             await dispatch(updateOrderStatus({ id: orderId, orderStatus: newStatus })).unwrap();
             toast.success(`Order status changed to ${newStatus} ⚡`);
-            dispatch(fetchAllOrders({ page, limit: PAGE_LIMIT }));
+            dispatch(
+                fetchAllOrders({
+                    page,
+                    limit: PAGE_LIMIT,
+                    status: statusFilter,
+                    search: debouncedSearch,
+                })
+            );
         } catch (error) {
             toast.error(getErrorMessage(error, 'Failed to update status'));
         } finally {
@@ -284,6 +351,14 @@ const AdminOrders = () => {
                 res.data?.message || `Dispatched via ${resolvedCourier} (AWB: ${cleanAwb}) 🚚`
             );
             setShipmentModalOrder(null);
+            dispatch(
+                fetchAllOrders({
+                    page,
+                    limit: PAGE_LIMIT,
+                    status: statusFilter,
+                    search: debouncedSearch,
+                })
+            );
         } catch (err) {
             toast.error(getErrorMessage(err, 'Failed to save shipment details.'));
         } finally {
@@ -295,6 +370,7 @@ const AdminOrders = () => {
         if (!order) return;
         setRtoReasonPreset(RTO_REASON_PRESETS[0]);
         setCustomRtoReason('');
+        setRestoreStockOnRto(true);
         setRtoModalOrder(order);
     };
 
@@ -314,7 +390,7 @@ const AdminOrders = () => {
             setSubmittingRto(true);
             const res = await axiosInstance.patch(
                 `/admin/orders/${rtoModalOrder._id}/rto`,
-                { reason: resolvedReason }
+                { reason: resolvedReason, restoreStock: restoreStockOnRto }
             );
 
             if (res.data?.data) {
@@ -332,7 +408,14 @@ const AdminOrders = () => {
             }
 
             setRtoModalOrder(null);
-            dispatch(fetchAllOrders({ page, limit: PAGE_LIMIT }));
+            dispatch(
+                fetchAllOrders({
+                    page,
+                    limit: PAGE_LIMIT,
+                    status: statusFilter,
+                    search: debouncedSearch,
+                })
+            );
         } catch (err) {
             toast.error(getErrorMessage(err, 'Failed to mark order as RTO.'));
         } finally {
@@ -381,7 +464,7 @@ const AdminOrders = () => {
         }
     };
 
-    if (loading && safeOrders.length === 0) {
+    if (loading && safeOrders.length === 0 && !hasActiveFilters) {
         return (
             <div className="text-[#D4AF37] font-bold tracking-widest uppercase text-sm mt-10 animate-pulse">
                 Accessing Live Order Stream...
@@ -391,7 +474,8 @@ const AdminOrders = () => {
 
     return (
         <div>
-            <div className="mb-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            {/* HEADER */}
+            <div className="mb-7 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                 <div>
                     <h2 className="text-3xl font-black text-white tracking-tight">Live Orders</h2>
                     <p className="text-sm font-bold text-gray-500 uppercase tracking-widest mt-2">
@@ -399,10 +483,82 @@ const AdminOrders = () => {
                     </p>
                 </div>
                 <span className="text-xs font-black uppercase tracking-widest text-gray-500">
-                    Total Orders: <span className="text-[#D4AF37]">{totalOrders}</span>
+                    {hasActiveFilters ? 'Matching Orders:' : 'Total Orders:'}{' '}
+                    <span className="text-[#D4AF37]">{totalOrders}</span>
                 </span>
             </div>
 
+            {/* STATUS FILTER TABS + SEARCH BAR */}
+            <div className="mb-6 space-y-4">
+                <div className="flex flex-wrap items-center gap-2">
+                    {ORDER_FILTER_TABS.map((tab) => {
+                        const isActive = statusFilter === tab.key;
+                        const count = Number(statusCounts[tab.key] || 0);
+
+                        return (
+                            <button
+                                key={tab.key}
+                                type="button"
+                                onClick={() => handleTabSelect(tab.key)}
+                                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-[11px] font-black uppercase tracking-wider border transition-all cursor-pointer ${
+                                    isActive
+                                        ? 'bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black border-[#FCF6BA] shadow-[0_6px_18px_rgba(212,175,55,0.28)]'
+                                        : 'bg-[#0a0a0a] text-gray-400 border-white/10 hover:border-[#D4AF37]/40 hover:text-white'
+                                }`}
+                            >
+                                <span>{tab.label}</span>
+                                <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                                        isActive
+                                            ? 'bg-black/20 text-black'
+                                            : 'bg-white/5 text-gray-300'
+                                    }`}
+                                >
+                                    {count}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                    <div className="relative flex-1">
+                        <input
+                            type="text"
+                            value={searchInput}
+                            onChange={(e) => setSearchInput(e.target.value)}
+                            placeholder="Search by Order ID (#76F4B4), Invoice No, Phone, Customer Name, Email, or AWB..."
+                            className="w-full pl-4 pr-10 py-2.5 bg-[#0a0a0a] border border-white/10 focus:border-[#D4AF37] rounded-xl text-xs sm:text-sm text-white placeholder-gray-500 outline-none transition-colors"
+                        />
+                        {searchInput && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSearchInput('');
+                                    setDebouncedSearch('');
+                                    setPage(1);
+                                }}
+                                aria-label="Clear search"
+                                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white text-xs font-bold cursor-pointer"
+                            >
+                                ✕
+                            </button>
+                        )}
+                    </div>
+
+                    {hasActiveFilters && (
+                        <button
+                            type="button"
+                            onClick={handleResetFilters}
+                            className="px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-black uppercase tracking-widest text-gray-300 hover:text-white transition-colors cursor-pointer shrink-0"
+                        >
+                            Reset Filters
+                        </button>
+                    )}
+                </div>
+            </div>
+
+            {/* ORDERS TABLE */}
             <div className="bg-[#0a0a0a] border border-white/5 rounded-2xl overflow-hidden shadow-2xl">
                 <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm text-gray-400">
@@ -417,13 +573,35 @@ const AdminOrders = () => {
                         </thead>
 
                         <tbody className="divide-y divide-white/5">
-                            {safeOrders.length === 0 ? (
+                            {loading && safeOrders.length === 0 ? (
                                 <tr>
                                     <td
                                         colSpan="5"
-                                        className="px-6 py-16 text-center text-xs font-bold uppercase tracking-widest text-gray-500"
+                                        className="px-6 py-16 text-center text-xs font-bold uppercase tracking-widest text-[#D4AF37] animate-pulse"
                                     >
-                                        No orders received yet.
+                                        Searching Orders...
+                                    </td>
+                                </tr>
+                            ) : safeOrders.length === 0 ? (
+                                <tr>
+                                    <td
+                                        colSpan="5"
+                                        className="px-6 py-16 text-center text-xs font-bold uppercase tracking-widest text-gray-500 space-y-3"
+                                    >
+                                        <p>
+                                            {hasActiveFilters
+                                                ? 'No orders match your current filter or search.'
+                                                : 'No orders received yet.'}
+                                        </p>
+                                        {hasActiveFilters && (
+                                            <button
+                                                type="button"
+                                                onClick={handleResetFilters}
+                                                className="inline-block px-4 py-2 rounded-sm bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 text-[#FCF6BA] border border-[#D4AF37]/40 text-[10px] font-black uppercase tracking-widest cursor-pointer"
+                                            >
+                                                Show All Orders
+                                            </button>
+                                        )}
                                     </td>
                                 </tr>
                             ) : (
@@ -644,6 +822,7 @@ const AdminOrders = () => {
                                                         </button>
                                                     )
                                                 )}
+
                                                 {/* MARK RTO BUTTON (Only SHIPPED COD Orders) */}
                                                 {order.paymentMethod === 'COD' &&
                                                     currentStatus === 'SHIPPED' && (
@@ -887,6 +1066,7 @@ const AdminOrders = () => {
                     </div>
                 </div>
             )}
+
             {/* MARK RTO CONFIRMATION MODAL */}
             {rtoModalOrder && (
                 <div
@@ -962,6 +1142,19 @@ const AdminOrders = () => {
                                     />
                                 </div>
                             )}
+
+                            <label className="flex items-center gap-2.5 p-3 rounded-lg bg-[#050505] border border-white/10 text-xs text-gray-300 cursor-pointer select-none">
+                                <input
+                                    type="checkbox"
+                                    checked={restoreStockOnRto}
+                                    onChange={(e) => setRestoreStockOnRto(e.target.checked)}
+                                    className="accent-orange-400 cursor-pointer"
+                                />
+                                <span>
+                                    Restore item quantity back to product stock{' '}
+                                    <span className="text-gray-500">(uncheck if returned damaged)</span>
+                                </span>
+                            </label>
 
                             <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-white/10">
                                 <button
