@@ -28,7 +28,9 @@ const errorHandler = (err, req, res, next) => {
         data = {
             success: false,
             message: err.message,
-        }
+            ...(err.code ? { code: err.code } : {}),
+            ...(Array.isArray(err.conflicts) ? { conflicts: err.conflicts } : {}),
+        };
     }
 
     // 3. PRO FIX: Terminal Logging for Unknown Errors

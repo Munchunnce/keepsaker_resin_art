@@ -8,6 +8,7 @@ import { reconcilePendingOnlineOrders } from '../payment/paymentController.js';
 import { evaluateCodEligibility } from '../../utils/codRiskGuard.js';
 import sendEmail from '../../utils/sendEmail.js';
 import {
+    createStockConflictError,
     deductStockForOrderItems,
     restoreStockForOrderItems,
 } from '../../utils/inventoryGuard.js';
@@ -92,21 +93,27 @@ const buildOrderItemsFromCart = async (cartItems, session = null) => {
         requestedQtyByProduct.set(pid, (requestedQtyByProduct.get(pid) || 0) + qty);
     }
 
+    const conflicts = [];
     for (const [pid, totalQty] of requestedQtyByProduct.entries()) {
         const product = productMap.get(pid);
-        if (!product || !product.isActive || !product.inStock) {
-            throw CustomErrorHandler.badRequest(
-                `Sorry, ${product ? product.name : 'an item'} is out of stock or unavailable.`
-            );
+        const isUnavailable = !product || !product.isActive || !product.inStock;
+        const availableStock = isUnavailable ? 0 : Math.max(0, Number(product.stock ?? 0));
+
+        if (isUnavailable || availableStock < totalQty) {
+            conflicts.push({
+                productId: pid,
+                name: product?.name || 'Artifact',
+                slug: product?.slug || '',
+                image: product?.images?.[0] || '',
+                requestedQty: totalQty,
+                availableStock,
+                isSoldOut: availableStock <= 0,
+            });
         }
-        const availableStock = Math.max(0, Number(product.stock ?? 0));
-        if (availableStock < totalQty) {
-            throw CustomErrorHandler.badRequest(
-                availableStock === 0
-                    ? `Sorry, ${product.name} is currently out of stock.`
-                    : `Only ${availableStock} unit(s) of ${product.name} available in stock.`
-            );
-        }
+    }
+
+    if (conflicts.length > 0) {
+        throw createStockConflictError(conflicts);
     }
 
     let itemsTotal = 0;

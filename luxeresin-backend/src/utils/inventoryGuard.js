@@ -2,6 +2,23 @@ import mongoose from 'mongoose';
 import { Product } from '../models/index.js';
 import CustomErrorHandler from '../services/CustomErrorHandler.js';
 
+// Structured 409 Conflict error (Checkout Luxury Inventory Popup ke liye)
+export const createStockConflictError = (conflicts = []) => {
+    const first = conflicts[0];
+    const message =
+        conflicts.length === 1 && first
+            ? first.availableStock <= 0
+                ? `Sorry, "${first.name}" just sold out.`
+                : `Only ${first.availableStock} unit(s) of "${first.name}" left in stock.`
+            : 'Some artifacts in your bag have updated vault availability.';
+
+    const err = CustomErrorHandler.badRequest(message);
+    err.status = 409;
+    err.code = 'INSUFFICIENT_STOCK';
+    err.conflicts = conflicts;
+    return err;
+};
+
 // Same product ke alag sizes/colors ko ek saath sum karta hai
 export const aggregateOrderQuantities = (orderItems = []) => {
     const qtyMap = new Map();
@@ -16,6 +33,7 @@ export const aggregateOrderQuantities = (orderItems = []) => {
             qtyMap.set(pid, {
                 qty: (existing?.qty || 0) + qty,
                 name: existing?.name || item?.name || 'Item',
+                image: existing?.image || item?.image || '',
             });
         }
     }
@@ -23,14 +41,14 @@ export const aggregateOrderQuantities = (orderItems = []) => {
     return qtyMap;
 };
 
-// Pre-check: Razorpay popup khulne se pehle out-of-stock rokta hai
+// Pre-check: Razorpay popup khulne se pehle saare conflicts ek saath catch karta hai
 export const assertStockAvailable = async (orderItems = [], { session = null } = {}) => {
     const qtyMap = aggregateOrderQuantities(orderItems);
     if (qtyMap.size === 0) return;
 
     const productIds = Array.from(qtyMap.keys());
     const query = Product.find({ _id: { $in: productIds } })
-        .select('name isActive inStock stock')
+        .select('name slug images isActive inStock stock')
         .lean()
         .maxTimeMS(3000);
 
@@ -38,24 +56,28 @@ export const assertStockAvailable = async (orderItems = [], { session = null } =
 
     const products = await query;
     const productById = new Map(products.map((p) => [String(p._id), p]));
+    const conflicts = [];
 
-    for (const [productId, { qty, name }] of qtyMap.entries()) {
+    for (const [productId, { qty, name, image }] of qtyMap.entries()) {
         const product = productById.get(productId);
+        const isUnavailable = !product || !product.isActive || !product.inStock;
+        const available = isUnavailable ? 0 : Math.max(0, Number(product.stock ?? 0));
 
-        if (!product || !product.isActive || !product.inStock) {
-            throw CustomErrorHandler.badRequest(
-                `Sorry, "${product?.name || name}" is currently out of stock or unavailable.`
-            );
+        if (isUnavailable || available < qty) {
+            conflicts.push({
+                productId,
+                name: product?.name || name || 'Artifact',
+                slug: product?.slug || '',
+                image: product?.images?.[0] || image || '',
+                requestedQty: qty,
+                availableStock: available,
+                isSoldOut: available <= 0,
+            });
         }
+    }
 
-        const available = Math.max(0, Number(product.stock ?? 0));
-        if (available < qty) {
-            throw CustomErrorHandler.badRequest(
-                available === 0
-                    ? `Sorry, "${product.name}" just sold out.`
-                    : `Only ${available} unit(s) of "${product.name}" left in stock.`
-            );
-        }
+    if (conflicts.length > 0) {
+        throw createStockConflictError(conflicts);
     }
 };
 
@@ -109,7 +131,7 @@ export const deductStockForOrderItems = async (
     const deductedEntries = [];
 
     try {
-        for (const [productId, { qty, name }] of qtyMap.entries()) {
+        for (const [productId, { qty, name, image }] of qtyMap.entries()) {
             const updatedProduct = await Product.findOneAndUpdate(
                 {
                     _id: productId,
@@ -126,21 +148,26 @@ export const deductStockForOrderItems = async (
 
             if (!updatedProduct) {
                 const latestQuery = Product.findById(productId)
-                    .select('name stock inStock isActive')
+                    .select('name slug images stock inStock isActive')
                     .lean()
                     .maxTimeMS(2500);
                 if (session) latestQuery.session(session);
                 const latest = await latestQuery;
 
-                const available = Math.max(0, Number(latest?.stock ?? 0));
-                if (!latest || !latest.isActive || !latest.inStock || available === 0) {
-                    throw CustomErrorHandler.badRequest(
-                        `Sorry, "${latest?.name || name}" just sold out.`
-                    );
-                }
-                throw CustomErrorHandler.badRequest(
-                    `Only ${available} unit(s) of "${latest.name}" left in stock.`
-                );
+                const isUnavailable = !latest || !latest.isActive || !latest.inStock;
+                const available = isUnavailable ? 0 : Math.max(0, Number(latest.stock ?? 0));
+
+                throw createStockConflictError([
+                    {
+                        productId,
+                        name: latest?.name || name || 'Artifact',
+                        slug: latest?.slug || '',
+                        image: latest?.images?.[0] || image || '',
+                        requestedQty: qty,
+                        availableStock: available,
+                        isSoldOut: available <= 0,
+                    },
+                ]);
             }
 
             deductedEntries.push({ productId, qty });
