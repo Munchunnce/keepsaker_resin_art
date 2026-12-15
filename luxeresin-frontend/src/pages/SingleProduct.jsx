@@ -5,6 +5,7 @@ import { fetchProductBySlug, clearSingleProduct } from "../features/products/pro
 import { addToCart } from "../features/cart/cartSlice";
 import toast from "react-hot-toast";
 import ProductReviews from "../components/common/ProductReviews";
+import WishlistHeartButton from "../components/wishlist/WishlistHeartButton";
 
 const SingleProductView = ({ slug }) => {
   const dispatch = useDispatch();
@@ -121,6 +122,10 @@ const SingleProductView = ({ slug }) => {
                   className="w-full h-full object-cover transition-opacity duration-300 group-hover:opacity-90"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#050505] via-transparent to-transparent opacity-40"></div>
+                {/* FLOATING COLLECTOR'S VAULT HEART */}
+                <div className="absolute top-3 right-3 z-10">
+                  <WishlistHeartButton product={currentProduct} />
+                </div>
               </div>
 
               <div className="flex gap-4 overflow-x-auto pb-2 scrollbar-hide">

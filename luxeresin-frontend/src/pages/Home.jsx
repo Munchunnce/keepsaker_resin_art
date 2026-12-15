@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import { addToCart } from "../features/cart/cartSlice";
 import CategoryShowcase from "../components/categoryShowcase/CategoryShowcase";
+import WishlistHeartButton from "../components/wishlist/WishlistHeartButton";
 
 const Home = () => {
   const dispatch = useDispatch();
@@ -158,6 +159,11 @@ const Home = () => {
                             Sold Out
                           </div>
                         )}
+
+                        {/* FLOATING COLLECTOR'S VAULT HEART */}
+                        <div className="absolute top-3 right-3 z-10">
+                          <WishlistHeartButton product={product} />
+                        </div>
                       </div>
 
                       {/* Content Box */}
