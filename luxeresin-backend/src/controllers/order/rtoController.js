@@ -109,6 +109,7 @@ const rtoController = {
                             updateOne: {
                                 filter: { _id: productId },
                                 update: { $inc: { stock: qty } },
+                                $set: { inStock: true },
                             },
                         })
                     );
@@ -192,7 +193,7 @@ const rtoController = {
                 if (io) {
                     io.to('admins_room').emit('order-status-updated', updatedOrder);
                     if (userId) {
-                        io.to(String(userId)).emit('order-status-updated', updatedOrder);
+                        io.to(`user_${String(userId)}`).emit('order-status-updated', updatedOrder);
                     }
                 }
             } catch (socketErr) {
