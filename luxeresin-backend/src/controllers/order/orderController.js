@@ -708,7 +708,7 @@ const orderController = {
                 Order.countDocuments(filter).maxTimeMS(4000),
                 Order.aggregate([
                     { $group: { _id: '$orderStatus', count: { $sum: 1 } } },
-                ]).maxTimeMS(3000),
+                ]).catch(() => []),
             ]);
 
             const statusCounts = {

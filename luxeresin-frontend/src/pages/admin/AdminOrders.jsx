@@ -105,7 +105,7 @@ const formatDateForInput = (isoDate) => {
 
 const AdminOrders = () => {
     const dispatch = useDispatch();
-    const { allOrders, adminMeta, loading } = useSelector((state) => state.order);
+    const { allOrders, adminMeta, loading, adminError } = useSelector((state) => state.order);
     const { user } = useSelector((state) => state.auth);
 
     const [page, setPage] = useState(1);
@@ -557,7 +557,27 @@ const AdminOrders = () => {
                     )}
                 </div>
             </div>
-
+            {adminError && (
+                <div className="mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/35 flex items-center justify-between gap-4 text-xs text-red-300">
+                    <span className="font-bold">⚠️ {adminError}</span>
+                    <button
+                        type="button"
+                        onClick={() =>
+                            dispatch(
+                                fetchAllOrders({
+                                    page,
+                                    limit: PAGE_LIMIT,
+                                    status: statusFilter,
+                                    search: debouncedSearch,
+                                })
+                            )
+                        }
+                        className="px-3 py-1.5 rounded bg-red-500/20 hover:bg-red-500/30 text-white font-black uppercase tracking-wider cursor-pointer shrink-0"
+                    >
+                        Retry
+                    </button>
+                </div>
+            )}
             {/* ORDERS TABLE */}
             <div className="bg-[#0a0a0a] border border-white/5 rounded-2xl overflow-hidden shadow-2xl">
                 <div className="overflow-x-auto">
