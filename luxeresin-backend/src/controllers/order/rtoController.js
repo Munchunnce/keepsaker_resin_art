@@ -1,9 +1,6 @@
 import mongoose from 'mongoose';
 import Joi from 'joi';
-import { Order, User, StoreSettings } from '../../models/index.js';
-// import Order from '../../models/Order.js';
-// import User from '../../models/User.js';
-// import StoreSettings from '../../models/StoreSettings.js';
+import { Order, User, StoreSettings, Product } from '../../models/index.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 
 const markRtoSchema = Joi.object({
@@ -12,6 +9,7 @@ const markRtoSchema = Joi.object({
         .min(3)
         .max(200)
         .default('Customer refused COD delivery at doorstep'),
+    restoreStock: Joi.boolean().default(true),
 });
 
 const unblockCodSchema = Joi.object({
@@ -87,11 +85,43 @@ const rtoController = {
                 );
             }
 
-            // 2. Live COD Risk Guard Threshold Fetch (O(1) RAM Cache)
+            // 2. Atomic Product Stock Restoration (Double-click safe)
+            let stockRestoredUnits = 0;
+            if (
+                value.restoreStock &&
+                Array.isArray(updatedOrder.orderItems) &&
+                updatedOrder.orderItems.length > 0
+            ) {
+                const qtyByProductId = new Map();
+
+                for (const item of updatedOrder.orderItems) {
+                    const pid = item?.productId ? String(item.productId) : '';
+                    const qty = Math.max(0, Number(item?.quantity || 0));
+                    if (pid && mongoose.Types.ObjectId.isValid(pid) && qty > 0) {
+                        qtyByProductId.set(pid, (qtyByProductId.get(pid) || 0) + qty);
+                        stockRestoredUnits += qty;
+                    }
+                }
+
+                if (qtyByProductId.size > 0) {
+                    const bulkOps = Array.from(qtyByProductId.entries()).map(
+                        ([productId, qty]) => ({
+                            updateOne: {
+                                filter: { _id: productId },
+                                update: { $inc: { stock: qty } },
+                            },
+                        })
+                    );
+
+                    await Product.bulkWrite(bulkOps, { ordered: false });
+                }
+            }
+
+            // 3. Live COD Risk Guard Threshold Fetch (O(1) RAM Cache)
             const config = await StoreSettings.getConfig();
             const threshold = Math.max(1, Number(config.autoBlockRtoThreshold || 2));
 
-            // 3. Atomic User RTO Increment + Threshold Auto-Block COD
+            // 4. Atomic User RTO Increment + Threshold Auto-Block COD
             const userId = updatedOrder.user?._id || updatedOrder.user;
             let customerRisk = {
                 rtoCount: 0,
@@ -156,7 +186,7 @@ const rtoController = {
                 }
             }
 
-            // 4. Live Socket Sync (Admin Room + Customer Room)
+            // 5. Live Socket Sync (Admin Room + Customer Room)
             try {
                 const io = req.app?.get('io');
                 if (io) {
@@ -169,13 +199,19 @@ const rtoController = {
                 console.error('⚠️ RTO socket emit skipped:', socketErr.message);
             }
 
+            const stockNote =
+                stockRestoredUnits > 0
+                    ? ` (+${stockRestoredUnits} unit${stockRestoredUnits === 1 ? '' : 's'} stock restored)`
+                    : '';
+
             return res.status(200).json({
                 success: true,
                 message: customerRisk.autoBlockedNow
-                    ? `Order marked RTO. Customer COD auto-blocked (${customerRisk.rtoCount}/${threshold} RTOs).`
-                    : `Order marked RTO (Customer RTO count: ${customerRisk.rtoCount}/${threshold}).`,
+                    ? `Order marked RTO${stockNote}. Customer COD auto-blocked (${customerRisk.rtoCount}/${threshold} RTOs).`
+                    : `Order marked RTO${stockNote} (Customer RTO count: ${customerRisk.rtoCount}/${threshold}).`,
                 data: updatedOrder,
                 customerRisk,
+                stockRestoredUnits,
             });
         } catch (err) {
             return next(err);

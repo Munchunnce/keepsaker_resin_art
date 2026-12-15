@@ -15,6 +15,7 @@ const ALLOWED_STATUS_TRANSITIONS = {
     SHIPPED: ['SHIPPED', 'DELIVERED'],
     DELIVERED: ['DELIVERED'],
     CANCELLED: ['CANCELLED'],
+    RTO: ['RTO'],
 };
 
 const escapeHtml = (value = '') =>
@@ -618,7 +619,7 @@ const orderController = {
         }
     },
 
-    // 3. GET ALL ORDERS (Admin Control Room — Paginated + Fast .lean() Read)
+    // 3. GET ALL ORDERS (Admin Control Room — Search, Status Filter, Counts & Pagination)
     async allOrders(req, res, next) {
         try {
             const rawPage = Number(req.query.page);
@@ -629,20 +630,105 @@ const orderController = {
                 : 10;
             const skip = (page - 1) * limit;
 
-            if (page === 1) {
+            const ALLOWED_FILTER_STATUSES = new Set([
+                'PLACED',
+                'PROCESSING',
+                'SHIPPED',
+                'DELIVERED',
+                'RTO',
+                'CANCELLED',
+            ]);
+
+            const rawStatus = String(req.query.status || 'ALL').trim().toUpperCase();
+            const activeStatus = ALLOWED_FILTER_STATUSES.has(rawStatus) ? rawStatus : 'ALL';
+            const rawSearch = String(req.query.search || '').trim().slice(0, 60);
+
+            if (page === 1 && activeStatus === 'ALL' && !rawSearch) {
                 await reconcilePendingOnlineOrders({ io: req.app.get('io') });
             }
 
-            const [orders, totalOrders] = await Promise.all([
-                Order.find()
+            const escapeRegex = (val) => String(val).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+            const filter = {};
+            if (activeStatus !== 'ALL') {
+                filter.orderStatus = activeStatus;
+            }
+
+            if (rawSearch) {
+                const cleanedSearch = rawSearch.replace(/^#/, '').trim();
+                const safePattern = escapeRegex(cleanedSearch);
+                const orConditions = [
+                    { invoiceNumber: { $regex: safePattern, $options: 'i' } },
+                    { 'shippingAddress.fullName': { $regex: safePattern, $options: 'i' } },
+                    { 'shippingAddress.phone': { $regex: safePattern, $options: 'i' } },
+                    { 'shipment.awbNumber': { $regex: safePattern, $options: 'i' } },
+                ];
+
+                if (mongoose.Types.ObjectId.isValid(cleanedSearch)) {
+                    orConditions.push({ _id: new mongoose.Types.ObjectId(cleanedSearch) });
+                } else if (/^[a-f0-9]{4,24}$/i.test(cleanedSearch)) {
+                    orConditions.push({
+                        $expr: {
+                            $regexMatch: {
+                                input: { $toString: '$_id' },
+                                regex: `${escapeRegex(cleanedSearch)}$`,
+                                options: 'i',
+                            },
+                        },
+                    });
+                }
+
+                if (cleanedSearch.includes('@')) {
+                    const matchedUsers = await User.find({
+                        email: { $regex: safePattern, $options: 'i' },
+                    })
+                        .select('_id')
+                        .limit(20)
+                        .lean()
+                        .maxTimeMS(2000);
+
+                    if (matchedUsers.length > 0) {
+                        orConditions.push({
+                            user: { $in: matchedUsers.map((u) => u._id) },
+                        });
+                    }
+                }
+
+                filter.$or = orConditions;
+            }
+
+            const [orders, totalOrders, statusAgg] = await Promise.all([
+                Order.find(filter)
                     .populate('user', 'full_name name email')
                     .sort({ createdAt: -1 })
                     .skip(skip)
                     .limit(limit)
                     .lean()
                     .maxTimeMS(4000),
-                Order.countDocuments().maxTimeMS(4000),
+                Order.countDocuments(filter).maxTimeMS(4000),
+                Order.aggregate([
+                    { $group: { _id: '$orderStatus', count: { $sum: 1 } } },
+                ]).maxTimeMS(3000),
             ]);
+
+            const statusCounts = {
+                ALL: 0,
+                PLACED: 0,
+                PROCESSING: 0,
+                SHIPPED: 0,
+                DELIVERED: 0,
+                RTO: 0,
+                CANCELLED: 0,
+            };
+
+            for (const row of statusAgg) {
+                const key = row?._id;
+                const count = Number(row?.count || 0);
+                statusCounts.ALL += count;
+                if (key && Object.prototype.hasOwnProperty.call(statusCounts, key)) {
+                    statusCounts[key] = count;
+                }
+            }
 
             return res.status(200).json({
                 success: true,
@@ -651,8 +737,9 @@ const orderController = {
                 meta: {
                     totalOrders,
                     currentPage: page,
-                    totalPages: Math.ceil(totalOrders / limit),
+                    totalPages: Math.max(1, Math.ceil(totalOrders / limit)),
                     limit,
+                    statusCounts,
                 },
             });
         } catch (err) {
@@ -1028,7 +1115,7 @@ const orderController = {
                 return next(CustomErrorHandler.notFound('Order not found!'));
             }
 
-            if (['CANCELLED', 'DELIVERED'].includes(existingOrder.orderStatus)) {
+            if (['CANCELLED', 'DELIVERED', 'RTO'].includes(existingOrder.orderStatus)) {
                 return next(
                     CustomErrorHandler.badRequest(
                         `Cannot attach or update shipment on a ${existingOrder.orderStatus.toLowerCase()} order.`
