@@ -19,7 +19,8 @@ import {
     storeSettingsController,
     invoiceController,
     dropoffController,
-    rtoController
+    rtoController,
+    wishlistController
 } from "../controllers/index.js";
 import auth from "../middlewares/auth.js";
 import admin from "../middlewares/admin.js";
@@ -107,6 +108,26 @@ const walletSensitiveLimiter = rateLimit({
     validate: { keyGeneratorIpFallback: false },
     keyGenerator: (req) => (req.user?._id ? `user_${req.user._id.toString()}` : req.ip),
     message: { success: false, message: "Too many payment requests. Please try again after 15 minutes." }
+});
+
+// Wishlist Write Limiter (Anti-bot flood protection: 40 actions / 15 min per user)
+const wishlistWriteLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 40,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { keyGeneratorIpFallback: false },
+    keyGenerator: (req) => (req.user?._id ? `wl_${req.user._id.toString()}` : req.ip),
+    message: { success: false, message: "Too many vault updates. Please slow down." }
+});
+
+// Public Shared Vault Limiter (Anti-token-scraping protection: 30 views / 15 min per IP)
+const wishlistPublicShareLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: "Too many vault link requests. Please try again later." }
 });
 
 // ==========================================
@@ -231,5 +252,17 @@ router.patch('/admin/settings/cod', auth, admin, storeSettingsController.updateC
 router.post('/checkout/dropoff', auth, dropoffController.logDropoff);
 router.get('/admin/dropoffs', auth, admin, dropoffController.getAdminDropoffs);
 router.patch('/admin/dropoffs/:id/contacted', auth, admin, dropoffController.toggleContacted);
+
+// ==========================================
+// 13. COLLECTOR'S WISHLIST VAULT ROUTES
+// ==========================================
+router.get('/wishlist', auth, wishlistController.getMyWishlist);
+router.post('/wishlist/toggle', auth, wishlistWriteLimiter, wishlistController.toggleItem);
+router.post('/wishlist/sync', auth, wishlistWriteLimiter, wishlistController.syncGuestItems);
+router.patch('/wishlist/items/:productId', auth, wishlistWriteLimiter, wishlistController.updateItemMeta);
+router.delete('/wishlist/clear', auth, wishlistWriteLimiter, wishlistController.clearWishlist);
+router.patch('/wishlist/share', auth, wishlistWriteLimiter, wishlistController.manageShareLink);
+router.get('/wishlist/shared/:token', wishlistPublicShareLimiter, wishlistController.getSharedWishlist);
+router.get('/admin/wishlist-insights', auth, admin, wishlistController.getAdminWishlistInsights);
 
 export default router;

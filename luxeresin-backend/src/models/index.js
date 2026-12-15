@@ -12,3 +12,4 @@ export { default as WalletTransaction } from './walletTransaction.js';
 export { default as StoreSettings } from './StoreSettings.js';
 export { default as Counter } from './Counter.js';
 export { default as CheckoutDropoff } from './CheckoutDropoff.js';
+export { default as Wishlist } from './Wishlist.js';
