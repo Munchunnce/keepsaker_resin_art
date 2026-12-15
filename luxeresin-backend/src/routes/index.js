@@ -69,6 +69,17 @@ const authLimiter = rateLimit({
     message: { success: false, message: "Too many auth attempts. Please try again after 15 minutes." }
 });
 
+// Admin GST CSV Export DoS Guard (15 exports / 15 min per admin)
+const adminExportLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { keyGeneratorIpFallback: false },
+    keyGenerator: (req) => (req.user?._id ? `admin_export_${req.user._id.toString()}` : req.ip),
+    message: { success: false, message: "Too many GST export requests. Please wait a few minutes." }
+});
+
 const refreshLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
     max: 40,
@@ -114,6 +125,7 @@ router.post("/reset-password/:token", resetPasswordLimiter, passwordController.r
 // 4. ADMIN DASHBOARD ROUTE
 // ==========================================
 router.get("/admin/dashboard", auth, admin, dashboardController.getDashboardStats);
+router.get("/admin/dashboard/gst-export", auth, admin, adminExportLimiter, dashboardController.exportGstCsv);
 
 // ==========================================
 // 5. PRODUCT ROUTES
