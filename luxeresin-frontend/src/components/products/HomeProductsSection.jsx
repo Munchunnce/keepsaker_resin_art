@@ -2,9 +2,8 @@ import { memo } from "react";
 import { useSelector } from "react-redux";
 import ProductCard3D from "./ProductCard3D";
 
-// CLOUD-MIST SKELETON LOADER
 const ProductSkeleton = () => (
-  <div className="bg-[#FFFDFB]/90 rounded-[22px] border border-[#6089C9]/15 p-4 animate-pulse shadow-sm">
+  <div className="bg-[#FFFDFB]/90 rounded-[22px] border border-white/80 p-4 animate-pulse shadow-sm">
     <div className="bg-[#DCE8F6] h-64 rounded-2xl w-full mb-4" />
     <div className="h-4 bg-[#DCE8F6] rounded-full w-3/4 mb-2.5" />
     <div className="h-3.5 bg-[#EAF1FA] rounded-full w-1/2 mb-5" />
@@ -21,44 +20,51 @@ const HomeProductsSection = () => {
   return (
     <section
       id="products-section"
-      className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-16 sm:mt-20"
+      className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-8 sm:mt-12"
     >
-      {/* Subtle Drifting Sky-Cloud Mist behind Grid */}
-      <div className="pointer-events-none absolute -top-12 right-0 w-96 h-56 rounded-full bg-[#6089C9]/14 blur-[95px]" />
-      <div className="pointer-events-none absolute bottom-10 -left-12 w-80 h-56 rounded-full bg-[#FFFDFB]/80 blur-[80px]" />
+      <style>{`
+        .prod-text-3d-sky {
+          color: #FFFDFB;
+          text-shadow:
+            0 1px 0 #DCE9FA,
+            0 2px 0 #A8C6F0,
+            0 3px 0 #6D9BDF,
+            0 4px 0 #3767B4,
+            0 5px 0 #214789,
+            0 14px 28px rgba(10, 29, 68, 0.62);
+        }
+      `}</style>
 
-      {/* SECTION HEADER */}
-      <div className="relative z-10 flex flex-col sm:flex-row sm:justify-between sm:items-end gap-4 mb-10 border-b border-[#462E25]/12 pb-6">
+      <div className="relative z-10 flex flex-col sm:flex-row sm:justify-between sm:items-end gap-4 mb-10 border-b border-white/30 pb-6">
         <div>
-          <div className="inline-flex items-center gap-2 mb-1.5">
-            <span className="w-6 h-[2px] bg-[#6089C9] rounded-full" />
-            <p className="text-[11px] font-extrabold text-[#3E68AA] uppercase tracking-[0.26em]">
+          <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#FFFDFB]/92 backdrop-blur-md border border-white shadow-md mb-2.5">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#356EC4]" />
+            <p className="text-[10px] font-extrabold text-[#462E25] uppercase tracking-[0.26em]">
               Curated Artifacts
             </p>
           </div>
-          <h2 className="text-3xl sm:text-4xl font-black text-[#462E25] tracking-tight">
-            Latest Arrivals
+
+          <h2 className="text-3xl sm:text-4xl font-black tracking-tight">
+            <span className="prod-text-3d-sky">Latest Arrivals</span>
           </h2>
         </div>
 
         <div className="flex items-center gap-3">
-          <span className="px-3.5 py-1.5 rounded-full bg-[#FFFDFB]/90 backdrop-blur-md border border-[#6089C9]/25 text-[11px] text-[#462E25]/80 font-extrabold uppercase tracking-[0.16em] shadow-sm">
+          <span className="px-4 py-1.5 rounded-full bg-[#FFFDFB]/92 backdrop-blur-md border border-white text-[11px] text-[#462E25] font-extrabold uppercase tracking-[0.16em] shadow-md">
             Cloud &amp; Coastal Edition
           </span>
         </div>
       </div>
 
-      {/* ERROR STATE */}
       {error && (
-        <div className="relative z-10 text-center text-red-700 font-bold py-10 bg-[#FFFDFB] rounded-2xl border border-red-300/60 shadow-sm mb-8 px-4">
+        <div className="relative z-10 text-center text-red-700 font-bold py-10 bg-[#FFFDFB]/95 rounded-2xl border border-red-300/60 shadow-sm mb-8 px-4">
           {error}
         </div>
       )}
 
-      {/* EMPTY STATE */}
       {!loading && !error && Array.isArray(items) && items.length === 0 ? (
-        <div className="relative z-10 text-center py-20 bg-[#FFFDFB]/90 rounded-3xl border border-[#6089C9]/20 shadow-sm px-6">
-          <div className="w-14 h-14 mx-auto mb-4 rounded-full bg-[#6089C9]/15 text-[#6089C9] flex items-center justify-center text-2xl">
+        <div className="relative z-10 text-center py-20 bg-[#FFFDFB]/92 backdrop-blur-md rounded-3xl border border-white shadow-md px-6">
+          <div className="w-14 h-14 mx-auto mb-4 rounded-full bg-[#356EC4]/15 text-[#356EC4] flex items-center justify-center text-2xl">
             ✦
           </div>
           <h3 className="text-xl font-black text-[#462E25] mb-2">
@@ -69,7 +75,6 @@ const HomeProductsSection = () => {
           </p>
         </div>
       ) : (
-        /* THE 3D PRODUCT GRID */
         <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-7 lg:gap-8">
           {loading
             ? [...Array(8)].map((_, index) => <ProductSkeleton key={index} />)

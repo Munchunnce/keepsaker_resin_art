@@ -5,7 +5,6 @@ import toast from "react-hot-toast";
 import { addToCart } from "../../features/cart/cartSlice";
 import WishlistHeartButton from "../wishlist/WishlistHeartButton";
 
-// REUSABLE 3D RESIN ART CARD (Mouse 3D Tilt + Liquid Epoxy Specular Glare + Scroll Reveal)
 const ProductCard3D = ({ product, index = 0 }) => {
   const dispatch = useDispatch();
   const navigate = useNavigate();
@@ -120,9 +119,8 @@ const ProductCard3D = ({ product, index = 0 }) => {
             ? "transform 120ms ease-out, box-shadow 300ms ease"
             : "transform 500ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 400ms ease",
         }}
-        className="group relative h-full bg-[#FFFDFB]/95 backdrop-blur-md rounded-[22px] border border-[#6089C9]/20 hover:border-[#6089C9]/65 shadow-[0_16px_38px_-14px_rgba(96,137,201,0.22),0_6px_18px_-10px_rgba(70,46,37,0.12)] hover:shadow-[0_28px_60px_-16px_rgba(96,137,201,0.34),0_12px_28px_-12px_rgba(70,46,37,0.2)] overflow-hidden flex flex-col cursor-pointer will-change-transform"
+        className="group relative h-full bg-[#FFFDFB]/95 backdrop-blur-md rounded-[22px] border border-[#6089C9]/20 hover:border-[#6089C9]/65 shadow-[0_16px_38px_-14px_rgba(12,35,82,0.38),0_6px_18px_-10px_rgba(70,46,37,0.16)] hover:shadow-[0_28px_60px_-16px_rgba(12,35,82,0.52),0_12px_28px_-12px_rgba(70,46,37,0.22)] overflow-hidden flex flex-col cursor-pointer will-change-transform"
       >
-        {/* LIQUID RESIN SPECULAR GLOSS OVERLAY */}
         <div
           className="pointer-events-none absolute inset-0 z-20 opacity-0 group-hover:opacity-100 transition-opacity duration-300"
           style={{
@@ -130,7 +128,6 @@ const ProductCard3D = ({ product, index = 0 }) => {
           }}
         />
 
-        {/* IMAGE GALLERY FRAME */}
         <div className="relative h-72 bg-[#E6EFFA] overflow-hidden">
           <img
             src={
@@ -142,10 +139,8 @@ const ProductCard3D = ({ product, index = 0 }) => {
             className="w-full h-full object-cover group-hover:scale-108 transition-transform duration-700 ease-out"
           />
 
-          {/* Soft Depth Fade */}
           <div className="absolute inset-0 bg-gradient-to-t from-[#462E25]/30 via-transparent to-transparent opacity-55 group-hover:opacity-30 transition-opacity duration-500" />
 
-          {/* TOP-LEFT STATUS / DISCOUNT BADGE */}
           {hasDiscount && product.inStock && (
             <div className="absolute top-3.5 left-3.5 z-10 px-3 py-1 rounded-full bg-[#6089C9] text-[#FFFDFB] text-[10px] font-extrabold uppercase tracking-[0.16em] shadow-[0_6px_16px_rgba(96,137,201,0.45)]">
               {discountPercent}% OFF
@@ -158,12 +153,10 @@ const ProductCard3D = ({ product, index = 0 }) => {
             </div>
           )}
 
-          {/* FLOATING COLLECTOR'S VAULT HEART */}
           <div className="absolute top-3.5 right-3.5 z-30">
             <WishlistHeartButton product={product} />
           </div>
 
-          {/* SUBTLE SIZE PILL ON HOVER */}
           <div className="absolute bottom-3 left-3.5 z-10 translate-y-2 opacity-0 group-hover:translate-y-0 group-hover:opacity-100 transition-all duration-300">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFFDFB]/92 text-[#462E25] text-[10px] font-bold tracking-wide backdrop-blur-md border border-[#6089C9]/25">
               <span className="w-1.5 h-1.5 rounded-full bg-[#6089C9]" />
@@ -172,7 +165,6 @@ const ProductCard3D = ({ product, index = 0 }) => {
           </div>
         </div>
 
-        {/* CONTENT BOX */}
         <div className="p-5 sm:p-6 flex flex-col flex-grow bg-gradient-to-b from-[#FFFDFB] to-[#FBF5F1]">
           <h3 className="text-[17px] font-extrabold text-[#462E25] mb-1.5 tracking-tight truncate group-hover:text-[#3E68AA] transition-colors">
             {product.name}
