@@ -11,7 +11,7 @@ const userSchema = new mongoose.Schema(
         email: {
             type: String,
             required: [true, 'Email is required'],
-            unique: true, // Unique khud $O(\log N)$ B-Tree index banata hai
+            unique: true, // Unique khud O(log N) B-Tree index banata hai
             trim: true,
             lowercase: true,
             maxLength: [100, 'Email cannot exceed 100 characters'],
@@ -54,6 +54,29 @@ const userSchema = new mongoose.Schema(
             trim: true,
             maxLength: 200,
             default: '',
+        },
+
+        // --- ACCOUNT STATUS & LIVE PRESENCE (Admin Controlled) ---
+        accountStatus: {
+            type: String,
+            enum: ['active', 'suspended', 'blocked'],
+            default: 'active',
+            index: true,
+        },
+        blockReason: {
+            type: String,
+            trim: true,
+            maxLength: 300,
+            default: '',
+        },
+        blockedAt: {
+            type: Date,
+            default: null,
+        },
+        lastSeenAt: {
+            type: Date,
+            default: Date.now,
+            index: true,
         },
 
         resetPasswordToken: {
