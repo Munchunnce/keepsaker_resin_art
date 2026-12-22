@@ -1,9 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, useLocation, Link } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { verifyAuthStatus } from './features/auth/authSlice';
 import { fetchCart } from './features/cart/cartSlice';
-import { Toaster } from 'react-hot-toast';
+import toast, { Toaster } from 'react-hot-toast';
 
 // 1. PAGES & COMPONENTS
 import Navbar from './components/layout/Navbar.jsx';
@@ -41,6 +41,7 @@ import ShippingPolicy from './pages/legal/ShippingPolicy.jsx';
 import ContactUs from './pages/legal/ContactUs.jsx';
 import AdminCodSettings from './pages/admin/AdminCodSettings.jsx';
 import AdminDropoffRadar from './pages/admin/AdminDropoffRadar.jsx';
+import AdminCustomers from './pages/admin/AdminCustomers.jsx';
 
 //wishlist
 import { syncGuestWishlist, setWishlistLive } from './features/wishlist/wishlistSlice';
@@ -81,11 +82,12 @@ const NotFound = () => (
 function App() {
     const dispatch = useDispatch();
     const { isAuthenticated, user } = useSelector((state) => state.auth);
+    const [appSocket, setAppSocket] = useState(null);
 
-    
     const userData = user?.user || user?.data || user;
     const isAdmin = userData?.role?.toLowerCase() === 'admin';
-    
+    const activeSocket = isAuthenticated ? appSocket : null;
+
     useEffect(() => {
         dispatch(verifyAuthStatus());
     }, [dispatch]);
@@ -99,16 +101,55 @@ function App() {
         }
     }, [dispatch, isAuthenticated, isAdmin]);
 
-    // Multi-Device Private Collector's Vault Sync
+    // Global Authenticated Socket:
+    // - Customer: Zero-Trust Online Presence + Live Wishlist Sync + Instant Force-Logout Guard
+    // - Admin: Auto-joins admins_room for live Online/Offline presence in Customers Vault
     useEffect(() => {
-        if (!isAuthenticated || isAdmin) return;
+        if (!isAuthenticated) return;
+
         const socket = createAuthenticatedSocket();
-        socket.on('wishlist-updated', (payload) => {
-            if (payload) {
+
+        const handleConnect = () => {
+            setAppSocket(socket);
+            if (isAdmin) {
+                socket.emit('presence:sync');
+            }
+        };
+
+        const handleWishlistUpdate = (payload) => {
+            if (!isAdmin && payload) {
                 dispatch(setWishlistLive(payload));
             }
-        });
+        };
+
+        const handleForceLogout = ({ reason } = {}) => {
+            socket.disconnect();
+            localStorage.removeItem('accessToken');
+            localStorage.removeItem('access_token');
+            localStorage.removeItem('token');
+            toast.error(
+                reason || 'Your account has been restricted by LuxeResin Admin.',
+                { duration: 4000 }
+            );
+            setTimeout(() => {
+                window.location.replace('/login');
+            }, 1200);
+        };
+
+        socket.on('connect', handleConnect);
+        if (socket.connected) {
+            queueMicrotask(handleConnect);
+        }
+
+        if (!isAdmin) {
+            socket.on('wishlist-updated', handleWishlistUpdate);
+            socket.on('account:force_logout', handleForceLogout);
+        }
+
         return () => {
+            socket.off('connect', handleConnect);
+            socket.off('wishlist-updated', handleWishlistUpdate);
+            socket.off('account:force_logout', handleForceLogout);
             socket.disconnect();
         };
     }, [dispatch, isAuthenticated, isAdmin]);
@@ -164,6 +205,10 @@ function App() {
                         <Route path="/admin/custom-requests" element={<AdminCustomRequests />} />
                         <Route path="/admin/wallets" element={<AdminWallets />} />
                         <Route path="/admin/dropoff-radar" element={<AdminDropoffRadar />} />
+                        <Route
+                            path="/admin/customers"
+                            element={<AdminCustomers socket={activeSocket} />}
+                        />
                     </Route>
                 </Route>
 

@@ -20,7 +20,8 @@ import {
     invoiceController,
     dropoffController,
     rtoController,
-    wishlistController
+    wishlistController,
+    adminCustomerController
 } from "../controllers/index.js";
 import auth from "../middlewares/auth.js";
 import admin from "../middlewares/admin.js";
@@ -264,5 +265,13 @@ router.delete('/wishlist/clear', auth, wishlistWriteLimiter, wishlistController.
 router.patch('/wishlist/share', auth, wishlistWriteLimiter, wishlistController.manageShareLink);
 router.get('/wishlist/shared/:token', wishlistPublicShareLimiter, wishlistController.getSharedWishlist);
 router.get('/admin/wishlist-insights', auth, admin, wishlistController.getAdminWishlistInsights);
+
+// ==========================================
+// 14. ADMIN CUSTOMERS VAULT & INTELLIGENCE ROUTES
+// ==========================================
+router.get("/admin/customers", auth, admin, adminCustomerController.getAdminCustomers);
+router.get("/admin/customers/:id/details", auth, admin, adminCustomerController.getAdminCustomerDetails);
+router.patch("/admin/customers/:id/status", auth, admin, adminCustomerController.updateCustomerAccountStatus);
+router.patch("/admin/customers/:id/cod-toggle", auth, admin, adminCustomerController.toggleCustomerCodBlock);
 
 export default router;

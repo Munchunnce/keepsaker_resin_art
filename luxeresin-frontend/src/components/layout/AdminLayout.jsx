@@ -13,6 +13,7 @@ const AdminLayout = () => {
         { name: 'LuxeResin Pay', path: '/admin/wallets', icon: '🪙' },
         { name: 'COD Risk Guard', path: '/admin/cod-settings', icon: '🛡️' },
         { name: 'Drop-off Radar', path: '/admin/dropoff-radar', icon: '📡' },
+        { name: "Customers Vault", path: "/admin/customers", icon: "👥" }
     ];
 
     return (

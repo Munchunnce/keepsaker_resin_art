@@ -34,6 +34,19 @@ const loginController = {
                 return next(CustomErrorHandler.wrongCredentials());
             }
 
+            // --- ACCOUNT SUSPEND / BLOCK GUARD ---
+            if (user.accountStatus && user.accountStatus !== 'active') {
+                return res.status(403).json({
+                    success: false,
+                    code: 'ACCOUNT_RESTRICTED',
+                    accountStatus: user.accountStatus,
+                    message:
+                        user.accountStatus === 'blocked'
+                            ? `Your account has been permanently blocked.${user.blockReason ? ` Reason: ${user.blockReason}` : ''}`
+                            : `Your account is temporarily suspended.${user.blockReason ? ` Reason: ${user.blockReason}` : ''}`,
+                });
+            }
+
             const access_token = JwtService.sign({ _id: user._id, role: user.role });
             const refresh_token = JwtService.sign(
                 { _id: user._id, role: user.role },
@@ -45,6 +58,12 @@ const loginController = {
                 token: refresh_token,
                 userId: user._id,
             });
+
+            // Login par lastSeenAt update (Admin Customers Vault ke liye)
+            await User.updateOne(
+                { _id: user._id },
+                { $set: { lastSeenAt: new Date() } }
+            );
 
             res.cookie('refreshToken', refresh_token, getRefreshCookieOptions());
 

@@ -42,3 +42,6 @@ export { default as rtoController } from './order/rtoController.js';
 
 // --- Collector's Vault (Wishlist) Controller ---
 export { default as wishlistController } from './wishlist/wishlistController.js';
+
+// --- Admin block customer Controller ---
+export { default as adminCustomerController } from './adminCustomerController/adminCustomerController.js';

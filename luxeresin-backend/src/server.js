@@ -14,6 +14,11 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import walletController from './controllers/wallet/walletController.js';
+import {
+    registerUserSocket,
+    unregisterUserSocket,
+    broadcastPresence,
+} from './utils/presenceStore.js';
 
 const app = express();
 
@@ -91,12 +96,26 @@ io.on('connection', (socket) => {
     // Verified user ko sirf uske apne private room mein auto-join karwao
     if (socket.userId) {
         socket.join(`user_${socket.userId}`);
+
         if (socket.userRole === 'admin') {
             socket.join('admins_room');
+            broadcastPresence(io);
+        } else {
+            registerUserSocket(io, socket.userId, socket.id, socket.userRole);
         }
     }
 
+    // Verified admin jab Customers Vault khole toh instant sync le sake
+    socket.on('presence:sync', () => {
+        if (socket.userRole === 'admin') {
+            broadcastPresence(io);
+        }
+    });
+
     socket.on('disconnect', () => {
+        if (socket.userId && socket.userRole !== 'admin') {
+            unregisterUserSocket(io, socket.userId, socket.id);
+        }
         console.log('User disconnected:', socket.id);
     });
 });
