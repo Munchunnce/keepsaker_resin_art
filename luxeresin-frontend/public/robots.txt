@@ -1,3 +1,20 @@
 User-agent: *
 Allow: /
+
+# Admin & Private Customer Routes
 Disallow: /admin
+Disallow: /cart
+Disallow: /checkout
+Disallow: /my-orders
+Disallow: /luxeresin-pay
+Disallow: /custom-art
+Disallow: /wishlist
+Disallow: /vault/
+
+# Auth Routes
+Disallow: /login
+Disallow: /register
+Disallow: /forgot-password
+Disallow: /reset-password/
+
+Sitemap: https://luxeresin-art.pages.dev/sitemap.xml

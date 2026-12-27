@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import { fetchProductBySlug, clearSingleProduct } from "../features/products/productSlice";
@@ -6,6 +6,9 @@ import { addToCart } from "../features/cart/cartSlice";
 import toast from "react-hot-toast";
 import ProductReviews from "../components/common/ProductReviews";
 import WishlistHeartButton from "../components/wishlist/WishlistHeartButton";
+import { useSEO } from "../hooks/useSEO";
+
+const DEFAULT_OG_IMAGE = "https://luxeresin-art.pages.dev/og-image.jpg";
 
 const SingleProductView = ({ slug }) => {
   const dispatch = useDispatch();
@@ -31,6 +34,53 @@ const SingleProductView = ({ slug }) => {
       dispatch(clearSingleProduct());
     };
   }, [dispatch, slug]);
+
+  // Base pricing (SEO schema aur UI dono ke liye safe derivation)
+  const basePrice = Number(currentProduct?.basePrice) || 0;
+  const discountPrice = Number(currentProduct?.discountPrice) || 0;
+  const hasDiscount = discountPrice > 0 && discountPrice < basePrice;
+  const effectiveBasePrice = hasDiscount ? discountPrice : basePrice;
+
+  const seoImage = currentProduct?.images?.[0] || DEFAULT_OG_IMAGE;
+
+  const productSchema = useMemo(() => {
+    if (!currentProduct) return null;
+
+    return {
+      "@context": "https://schema.org",
+      "@type": "Product",
+      name: currentProduct.name,
+      image: currentProduct.images?.length ? currentProduct.images : [DEFAULT_OG_IMAGE],
+      description:
+        currentProduct.description ||
+        `Handcrafted ${currentProduct.name} poured in small batches by LuxeResin Art.`,
+      brand: {
+        "@type": "Brand",
+        name: "LuxeResin Art",
+      },
+      offers: {
+        "@type": "Offer",
+        url: `https://luxeresin-art.pages.dev/product/${currentProduct.slug || slug}`,
+        priceCurrency: "INR",
+        price: effectiveBasePrice,
+        availability: currentProduct.inStock
+          ? "https://schema.org/InStock"
+          : "https://schema.org/OutOfStock",
+      },
+    };
+  }, [currentProduct, effectiveBasePrice, slug]);
+
+  // Hooks hamesha early returns se pehle call honge
+  useSEO({
+    title: currentProduct?.name || (singleLoading ? "Loading Artifact" : "Artifact Not Found"),
+    description:
+      currentProduct?.description ||
+      "Explore handcrafted resin wall clocks and sacred devotional frames by LuxeResin Art.",
+    image: seoImage,
+    path: `/product/${currentProduct?.slug || slug}`,
+    noIndex: !singleLoading && (Boolean(singleError) || !currentProduct),
+    schema: productSchema,
+  });
 
   if (singleLoading) {
     return (
@@ -58,16 +108,11 @@ const SingleProductView = ({ slug }) => {
 
   // Derived Defaults
   const displayedMainImage =
-    mainImage || currentProduct?.images?.[0] || "https://via.placeholder.com/800";
+    mainImage || currentProduct?.images?.[0] || "/og-image.jpg";
   const activeColor = selectedColor || currentProduct?.colors?.[0] || "";
   const activeSize = selectedSize || currentProduct?.sizes?.[0] || null;
 
   // DYNAMIC PRICE CALCULATOR (Discount + Size + Addons)
-  const basePrice = Number(currentProduct.basePrice) || 0;
-  const discountPrice = Number(currentProduct.discountPrice) || 0;
-  const hasDiscount = discountPrice > 0 && discountPrice < basePrice;
-  const effectiveBasePrice = hasDiscount ? discountPrice : basePrice;
-
   const sizeExtra = Number(activeSize?.priceModifier) || 0;
   const addonsExtra = selectedAddons.reduce((sum, addonName) => {
     const addon = currentProduct.addons?.find((a) => a.addonName === addonName);
@@ -148,7 +193,7 @@ const SingleProductView = ({ slug }) => {
                   >
                     <img
                       src={img}
-                      alt={`thumbnail-${idx}`}
+                      alt={`${currentProduct.name} - view ${idx + 1}`}
                       className="w-full h-full object-cover"
                     />
                   </button>
@@ -329,43 +374,43 @@ const SingleProductView = ({ slug }) => {
               <div>Lead Time: {currentProduct.leadTimeDays} Days</div>
             </div>
 
-              <div className="flex flex-col sm:flex-row gap-3">  
-                <button
-                  disabled={!currentProduct.inStock}
-                  onClick={async () => {
-                    if (!isAuthenticated) {
-                      toast.error("Please login to add artifacts to your bag.");
-                      return navigate("/login");
-                    }
+            <div className="flex flex-col sm:flex-row gap-3">
+              <button
+                disabled={!currentProduct.inStock}
+                onClick={async () => {
+                  if (!isAuthenticated) {
+                    toast.error("Please login to add artifacts to your bag.");
+                    return navigate("/login");
+                  }
 
-                    try {
-                      await dispatch(
-                        addToCart({
-                          productId: currentProduct._id,
-                          quantity: 1,
-                          selectedSize: activeSize?.sizeLabel || "Standard",
-                          selectedColor: activeColor || "Default",
-                          selectedAddons: selectedAddons,
-                        })
-                      ).unwrap();
-                      toast.success(`${currentProduct.name} forged into your vault! 💎`);
-                    } catch (err) {
-                      toast.error(err || "Failed to add item to Cart");
-                    }
-                  }}
-                  className="flex-1 py-5 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-sm font-black uppercase tracking-[0.2em] rounded-sm hover:scale-[1.01] transform transition-all duration-300 disabled:opacity-50 disabled:hover:scale-100 shadow-[0_0_20px_rgba(212,175,55,0.3)] hover:shadow-[0_0_40px_rgba(212,175,55,0.6)] cursor-pointer"
-                >
-                  {currentProduct.inStock
-                    ? `Add to Vault — ₹${finalPrice.toLocaleString("en-IN")}`
-                    : "Currently Unavailable"}
-                </button>
+                  try {
+                    await dispatch(
+                      addToCart({
+                        productId: currentProduct._id,
+                        quantity: 1,
+                        selectedSize: activeSize?.sizeLabel || "Standard",
+                        selectedColor: activeColor || "Default",
+                        selectedAddons: selectedAddons,
+                      })
+                    ).unwrap();
+                    toast.success(`${currentProduct.name} forged into your vault! 💎`);
+                  } catch (err) {
+                    toast.error(err || "Failed to add item to Cart");
+                  }
+                }}
+                className="flex-1 py-5 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-sm font-black uppercase tracking-[0.2em] rounded-sm hover:scale-[1.01] transform transition-all duration-300 disabled:opacity-50 disabled:hover:scale-100 shadow-[0_0_20px_rgba(212,175,55,0.3)] hover:shadow-[0_0_40px_rgba(212,175,55,0.6)] cursor-pointer"
+              >
+                {currentProduct.inStock
+                  ? `Add to Vault — ₹${finalPrice.toLocaleString("en-IN")}`
+                  : "Currently Unavailable"}
+              </button>
 
-                <WishlistHeartButton
-                  product={currentProduct}
-                  variant="pill"
-                  className="py-4 px-5"
-                />
-              </div>
+              <WishlistHeartButton
+                product={currentProduct}
+                variant="pill"
+                className="py-4 px-5"
+              />
+            </div>
           </div>
         </div>
 

@@ -49,12 +49,112 @@ import { createAuthenticatedSocket } from './utils/socket';
 import Wishlist from './pages/Wishlist.jsx';
 import SharedWishlist from './pages/SharedWishlist.jsx';
 
+//: SEO Hook Import
+import { useSEO } from './hooks/useSEO.js';
+
 // Har route change par page ko automatically top par scroll karega
 const ScrollToTop = () => {
     const { pathname } = useLocation();
     useEffect(() => {
         window.scrollTo(0, 0);
     }, [pathname]);
+    return null;
+};
+
+// Route-wise Automatic SEO Config & Component
+const STATIC_ROUTE_SEO = {
+    '/': {
+        title: '',
+        description:
+            'Shop handcrafted resin wall clocks and sacred Radha Krishna art frames, poured in small batches with mirror-gloss epoxy and gold-leaf accents.',
+    },
+    '/products': {
+        title: 'Shop All Handcrafted Resin Art',
+        description:
+            'Browse our full collection of handmade resin wall clocks, devotional Radha Krishna frames, and luxury home decor crafted in India.',
+    },
+    '/categories': {
+        title: 'Collections & Categories',
+        description:
+            'Explore LuxeResin Art collections — emerald resin wall clocks, devotional frames, and bespoke epoxy decor.',
+    },
+    '/about': {
+        title: 'About Us',
+        description:
+            'Discover the story behind LuxeResin Art and our small-batch hand-poured epoxy resin craftsmanship.',
+    },
+    '/contact-us': {
+        title: 'Contact Us',
+        description:
+            'Get in touch with LuxeResin Art for orders, shipping help, or custom resin artwork inquiries.',
+    },
+    '/shipping-policy': {
+        title: 'Shipping Policy',
+        description: 'Learn about LuxeResin Art dispatch timelines, protective packaging, and pan-India delivery.',
+    },
+    '/refund-policy': {
+        title: 'Refund & Return Policy',
+        description: 'Read our return, damage replacement, and refund policy for handcrafted resin art orders.',
+    },
+    '/privacy-policy': {
+        title: 'Privacy Policy',
+        description: 'How LuxeResin Art collects, uses, and protects your personal and order information.',
+    },
+    '/terms-and-conditions': {
+        title: 'Terms & Conditions',
+        description: 'Terms and conditions for shopping at LuxeResin Art.',
+    },
+};
+
+const NO_INDEX_PREFIXES = [
+    '/admin',
+    '/cart',
+    '/checkout',
+    '/my-orders',
+    '/luxeresin-pay',
+    '/custom-art',
+    '/wishlist',
+    '/vault',
+    '/login',
+    '/register',
+    '/forgot-password',
+    '/reset-password',
+];
+
+const RouteSEO = () => {
+    const { pathname } = useLocation();
+
+    // Dynamic pages (/product/:slug, /category/:slug) apna khud ka SEO set karenge
+    const isDynamicPage =
+        pathname.startsWith('/product/') || pathname.startsWith('/category/');
+
+    const isPrivate = NO_INDEX_PREFIXES.some(
+        (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+    );
+
+    const staticMeta = STATIC_ROUTE_SEO[pathname];
+
+    let seoConfig = { path: pathname };
+
+    if (isPrivate) {
+        seoConfig = {
+            title: pathname.startsWith('/admin') ? 'Admin Vault' : 'Account',
+            path: pathname,
+            noIndex: true,
+        };
+    } else if (staticMeta) {
+        seoConfig = { ...staticMeta, path: pathname, noIndex: false };
+    } else if (!isDynamicPage) {
+        // 404 Not Found pages ko Google index na kare
+        seoConfig = {
+            title: 'Page Not Found',
+            description: 'The requested page could not be found on LuxeResin Art.',
+            path: pathname,
+            noIndex: true,
+        };
+    }
+
+    useSEO(isDynamicPage ? { path: pathname } : seoConfig);
     return null;
 };
 
@@ -158,6 +258,7 @@ function App() {
         <Router>
             <AdminEnglishGuard />
             <ScrollToTop />
+            <RouteSEO />
             <Toaster
                 position="top-center"
                 toastOptions={{ style: { background: '#333', color: '#fff', fontWeight: 'bold' } }}
