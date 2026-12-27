@@ -33,7 +33,7 @@ const allowedOrigins = [
     process.env.CLIENT_URL
 ]
     .filter(Boolean)
-    .map((url) => url.replace(/\/$/, ''));
+    .map((url) => url.trim().replace(/\/$/, ''));
 
 // Crash-Safe Cookie Parser for Socket.IO Handshake (Zero extra dependency)
 const parseCookies = (cookieHeader = '') => {
@@ -68,10 +68,10 @@ io.use((socket, next) => {
     try {
         const cookies = parseCookies(socket.handshake.headers?.cookie || '');
         const token =
+            socket.handshake.auth?.token ||
             cookies.accessToken ||
             cookies.token ||
-            cookies.access_token ||
-            socket.handshake.auth?.token;
+           cookies.access_token;
 
         if (token && process.env.JWT_SECRET) {
             const decoded = jwt.verify(token, process.env.JWT_SECRET);
