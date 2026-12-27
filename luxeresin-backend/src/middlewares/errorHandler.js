@@ -3,6 +3,10 @@ import Joi from 'joi';
 import CustomErrorHandler from '../services/CustomErrorHandler.js';
 
 const errorHandler = (err, req, res, next) => {
+    // Streaming response (jaise PDF invoice) start ho chuki ho toh dobara JSON mat bhejein
+    if (res.headersSent) {
+        return next(err);
+    }
     let statusCode = 500;
     
     // Default 500 Error response
@@ -11,6 +15,15 @@ const errorHandler = (err, req, res, next) => {
         message: 'Internal server error',
         // Added err.stack to see the exact line number of the error during development
         ...(DEBUG_MODE === 'true' && { originalError: err.message, stack: err.stack }), 
+    }
+
+    // Multer file-size limit error ko clean 400 dein
+    if (err.code === 'LIMIT_FILE_SIZE') {
+        statusCode = 400;
+        data = {
+            success: false,
+            message: 'File size too large. Maximum allowed limit is 5MB.',
+        };
     }
     
     // 1. Handle Joi Validation Errors

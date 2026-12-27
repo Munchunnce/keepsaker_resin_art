@@ -15,6 +15,9 @@
   ],
   "author": "Vimal Kumar Chaudhary",
   "license": "ISC",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "dependencies": {
     "bcrypt": "^6.0.0",
     "cloudinary": "^2.11.0",

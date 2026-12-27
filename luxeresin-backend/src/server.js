@@ -27,8 +27,9 @@ app.set('trust proxy', 1);
 
 // Dynamic Allowed Origins (Trailing slash safe: Local + Live Frontend URL)
 const allowedOrigins = [
-    'http://localhost:3000',
-    'http://localhost:5173',
+    ...(process.env.NODE_ENV !== 'production'
+        ? ['http://localhost:3000', 'http://localhost:5173']
+        : []),
     process.env.CLIENT_URL
 ]
     .filter(Boolean)
@@ -169,8 +170,10 @@ const startServer = async () => {
     try {
         await connectDatabase();
 
-        server.listen(APP_PORT, () => {
-            console.log(`🚀 Server running on port ${APP_PORT}`);
+        const PORT = process.env.PORT || APP_PORT || 5000;
+        
+        server.listen(PORT, () => {
+            console.log(`🚀 Server running on port ${PORT}`);
             console.log(`⚡ Socket.io is active with private user rooms`);
         });
     } catch (error) {
