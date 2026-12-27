@@ -21,7 +21,7 @@ const isExcludedAuthRoute = (url = '') =>
 const axiosInstance = axios.create({
     baseURL: BASE_URL,
     withCredentials: true,
-    timeout: 20000, // 20s timeout: Render/server cold-start safe, par UI hamesha hang nahi hoga
+    timeout: 60000, // 60s timeout: Render/server cold-start safe, par UI hamesha hang nahi hoga
 });
 
 // THE VAULT: In-Memory Token Storage
@@ -99,7 +99,7 @@ axiosInstance.interceptors.response.use(
                 const { data } = await axios.post(
                     `${BASE_URL}/refresh`,
                     {},
-                    { withCredentials: true, timeout: 15000 }
+                    { withCredentials: true, timeout: 60000 }
                 );
 
                 if (!data?.access_token) {
