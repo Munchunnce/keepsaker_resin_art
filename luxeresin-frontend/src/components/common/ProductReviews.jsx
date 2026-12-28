@@ -139,7 +139,9 @@ const ProductReviews = ({ productId }) => {
   const isAdmin = String(userData?.role || "").toLowerCase() === "admin";
 
   const [reviews, setReviews] = useState([]);
-  const [loading, setLoading] = useState(true);
+  // const [loading, setLoading] = useState(true);
+  const [loadedProductId, setLoadedProductId] = useState(null);
+  const loading = Boolean(productId) && loadedProductId !== productId;
   const [showForm, setShowForm] = useState(false);
   const [editingReviewId, setEditingReviewId] = useState(null);
   const [activeFilter, setActiveFilter] = useState("ALL"); // 'ALL' | 'WITH_MEDIA' | 5..1
@@ -210,9 +212,10 @@ const ProductReviews = ({ productId }) => {
   }, [lightboxImage, reviewToDelete, deletingId]);
 
   useEffect(() => {
+    if (!productId) return undefined;
+
     let active = true;
     const fetchReviews = async () => {
-      setLoading(true);
       try {
         const response = await axiosInstance.get(
           `/product/${productId}/reviews`
@@ -225,20 +228,46 @@ const ProductReviews = ({ productId }) => {
       } catch (error) {
         console.error("Failed to fetch reviews", error);
       } finally {
-        if (active) setLoading(false);
+        if (active) setLoadedProductId(productId);
       }
     };
 
-    if (productId) {
-      fetchReviews();
-    } else {
-      setLoading(false);
-    }
+    fetchReviews();
 
     return () => {
       active = false;
     };
   }, [productId]);
+  // useEffect(() => {
+  //   let active = true;
+  //   const fetchReviews = async () => {
+  //     setLoading(true);
+  //     try {
+  //       const response = await axiosInstance.get(
+  //         `/product/${productId}/reviews`
+  //       );
+  //       if (active) {
+  //         setReviews(
+  //           Array.isArray(response.data?.data) ? response.data.data : []
+  //         );
+  //       }
+  //     } catch (error) {
+  //       console.error("Failed to fetch reviews", error);
+  //     } finally {
+  //       if (active) setLoading(false);
+  //     }
+  //   };
+
+  //   if (productId) {
+  //     fetchReviews();
+  //   } else {
+  //     setLoading(false);
+  //   }
+
+  //   return () => {
+  //     active = false;
+  //   };
+  // }, [productId]);
 
   // Check if logged-in user already wrote a review
   const myExistingReview = reviews.find((rev) => {
