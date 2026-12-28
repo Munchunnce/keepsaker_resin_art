@@ -79,7 +79,9 @@ const getItemPricing = (item) => {
 
   const sizesList = Array.isArray(product.sizes) ? product.sizes : [];
   const matchedSize = sizesList.find((s) => s?.sizeLabel === item?.selectedSize);
-  const sizeExtra = toSafePositiveNumber(matchedSize?.priceModifier);
+  // const sizeExtra = toSafePositiveNumber(matchedSize?.priceModifier);
+  const rawSizeExtra = Number(matchedSize?.priceModifier);
+  const sizeExtra = Number.isFinite(rawSizeExtra) ? rawSizeExtra : 0;
 
   const selectedAddonsList = Array.isArray(item?.selectedAddons)
     ? item.selectedAddons
@@ -539,7 +541,7 @@ const Cart = () => {
               const isBusy = busyItemId === item?._id;
               const {
                 unitPrice,
-                originalUnitPrice,
+                // originalUnitPrice,
                 lineTotal,
                 originalLineTotal,
                 quantity,

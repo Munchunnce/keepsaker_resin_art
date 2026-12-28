@@ -2,55 +2,119 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import { loadRazorpayScript } from "../utils/loadRazorpay";
-// import { placeOrder } from "../features/order/orderSlice";
 import StockConflictModal from "../components/checkout/StockConflictModal";
 import { clearCartOnLogout, fetchCart } from "../features/cart/cartSlice";
 import axiosInstance from "../services/axiosInstance";
 import WalletPinModal from "../components/wallet/WalletPinModal";
 import toast from "react-hot-toast";
 
-const getAddonName = (addon) =>
-  typeof addon === "string" ? addon : addon?.addonName || "";
+// SCULPTED 3D CLOUD PUFF CLUSTER (Unified LuxeResin Sky Theme)
+const CloudCluster = ({ className = "", scale = 1 }) => (
+  <div
+    className={`relative pointer-events-none ${className}`}
+    style={{ transform: `scale(${scale})` }}
+  >
+    <div className="w-64 h-16 rounded-full bg-white/35 blur-[18px]" />
+    <div className="absolute -top-7 left-10 w-36 h-20 rounded-full bg-white/45 blur-[16px]" />
+    <div className="absolute -top-10 left-24 w-32 h-24 rounded-full bg-[#FFFDFB]/48 blur-[18px]" />
+    <div className="absolute -top-4 right-8 w-28 h-16 rounded-full bg-[#E8F2FF]/38 blur-[16px]" />
+    <div className="absolute top-5 left-6 w-52 h-10 rounded-full bg-[#1C468C]/25 blur-[18px]" />
+  </div>
+);
 
-// SingleProduct & Cart ke exact formula se synced pricing calculator
+const generateIdempotencyKey = () => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `lr-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+};
+
+const toSafePositiveNumber = (val) => {
+  const num = Number(val);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+};
+
+const formatInr = (val, decimals = 0) => {
+  const num = Number(val);
+  const safe = Number.isFinite(num) ? Math.max(0, num) : 0;
+  return safe.toLocaleString("en-IN", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+};
+
+const isSafeImageUrl = (url) => {
+  if (typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/")) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+};
+
+const getAddonName = (addon) =>
+  typeof addon === "string"
+    ? addon.trim()
+    : String(addon?.addonName || "").trim();
+
+// SingleProduct & Cart ke exact formula se synced pricing calculator (Crash-Proof)
 const getItemPricing = (item) => {
   const product = item?.product;
-  if (!product) {
+  const rawQty = Number(item?.quantity);
+  const quantity =
+    Number.isFinite(rawQty) && rawQty >= 1 ? Math.floor(rawQty) : 1;
+
+  if (!product || typeof product !== "object") {
     return {
-      unitPrice: 0,
-      originalUnitPrice: 0,
       lineTotal: 0,
+      originalLineTotal: 0,
+      quantity,
       hasDiscount: false,
     };
   }
 
-  const basePrice = Number(product.basePrice) || 0;
-  const discountPrice = Number(product.discountPrice) || 0;
+  const basePrice = toSafePositiveNumber(product.basePrice);
+  const discountPrice = toSafePositiveNumber(product.discountPrice);
   const hasDiscount = discountPrice > 0 && discountPrice < basePrice;
   const effectiveBase = hasDiscount ? discountPrice : basePrice;
 
-  const matchedSize = product.sizes?.find(
-    (s) => s.sizeLabel === item.selectedSize
+  const sizesList = Array.isArray(product.sizes) ? product.sizes : [];
+  const matchedSize = sizesList.find(
+    (s) => s?.sizeLabel === item?.selectedSize
   );
-  const sizeExtra = Number(matchedSize?.priceModifier) || 0;
+  const rawSizeExtra = Number(matchedSize?.priceModifier);
+  const sizeExtra = Number.isFinite(rawSizeExtra) ? rawSizeExtra : 0;
 
-  const addonsExtra = (item.selectedAddons || []).reduce((sum, addonEntry) => {
-    if (typeof addonEntry === "object" && addonEntry?.extraPrice != null) {
-      return sum + (Number(addonEntry.extraPrice) || 0);
+  const selectedAddonsList = Array.isArray(item?.selectedAddons)
+    ? item.selectedAddons
+    : [];
+  const productAddonsList = Array.isArray(product.addons) ? product.addons : [];
+
+  const addonsExtra = selectedAddonsList.reduce((sum, addonEntry) => {
+    if (
+      addonEntry &&
+      typeof addonEntry === "object" &&
+      addonEntry.extraPrice != null
+    ) {
+      return sum + toSafePositiveNumber(addonEntry.extraPrice);
     }
     const name = getAddonName(addonEntry);
-    const matchedAddon = product.addons?.find((a) => a.addonName === name);
-    return sum + (Number(matchedAddon?.extraPrice) || 0);
+    if (!name) return sum;
+    const matchedAddon = productAddonsList.find((a) => a?.addonName === name);
+    return sum + toSafePositiveNumber(matchedAddon?.extraPrice);
   }, 0);
 
-  const unitPrice = effectiveBase + sizeExtra + addonsExtra;
-  const originalUnitPrice = basePrice + sizeExtra + addonsExtra;
-  const quantity = Math.max(1, Number(item.quantity) || 1);
+  const unitPrice = Math.max(0, effectiveBase + sizeExtra + addonsExtra);
+  const originalUnitPrice = Math.max(0, basePrice + sizeExtra + addonsExtra);
 
   return {
-    unitPrice,
-    originalUnitPrice,
     lineTotal: unitPrice * quantity,
+    originalLineTotal: originalUnitPrice * quantity,
+    quantity,
     hasDiscount,
   };
 };
@@ -79,9 +143,11 @@ const Checkout = () => {
   });
 
   // LuxeResin Pay States & Anti-Double-Checkout Lock
-  const checkoutAttemptKeyRef = useRef(crypto.randomUUID());
+  const checkoutAttemptKeyRef = useRef(generateIdempotencyKey());
   const pendingAddressRef = useRef(null);
-  // (Drop-off Radar Tracking Refs)
+  const isMountedRef = useRef(true);
+
+  // Drop-off Radar Tracking Refs
   const enteredAtRef = useRef(0);
   const orderCompletedRef = useRef(false);
   const dropoffLoggedRef = useRef(false);
@@ -92,6 +158,7 @@ const Checkout = () => {
     method: "ONLINE",
     phone: "",
   });
+
   const [wallet, setWallet] = useState(null);
   const [walletLoading, setWalletLoading] = useState(true);
   const [pinModalOpen, setPinModalOpen] = useState(false);
@@ -106,9 +173,16 @@ const Checkout = () => {
     loading: cartLoading,
     discountAmount = 0,
     appliedCoupon,
-  } = useSelector((state) => state.cart);
-  const { user } = useSelector((state) => state.auth);
-  const { loading } = useSelector((state) => state.order);
+  } = useSelector((state) => state.cart || {});
+  const { user } = useSelector((state) => state.auth || {});
+  const { loading } = useSelector((state) => state.order || {});
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Page direct refresh par cart hydrate karo
   useEffect(() => {
@@ -121,11 +195,11 @@ const Checkout = () => {
   const refreshWallet = async () => {
     try {
       const res = await axiosInstance.get("/wallet");
-      setWallet(res.data?.data || null);
+      if (isMountedRef.current) setWallet(res.data?.data || null);
     } catch {
-      setWallet(null);
+      if (isMountedRef.current) setWallet(null);
     } finally {
-      setWalletLoading(false);
+      if (isMountedRef.current) setWalletLoading(false);
     }
   };
 
@@ -166,7 +240,11 @@ const Checkout = () => {
     };
   }, []);
 
-  const items = cart?.items || [];
+  const cartItems = cart?.items;
+  const items = useMemo(
+    () => (Array.isArray(cartItems) ? cartItems : []),
+    [cartItems]
+  );
 
   // Cart load hone ke baad hi empty check par redirect karo
   useEffect(() => {
@@ -175,17 +253,25 @@ const Checkout = () => {
     }
   }, [cart, cartLoading, items.length, navigate, isOrderSuccess]);
 
-  // LIVE ACCURATE MATH (Discount + Size Modifier + Addons × Qty)
-  const subtotal = items.reduce(
-    (acc, item) => acc + getItemPricing(item).lineTotal,
-    0
+  // LIVE ACCURATE MATH (Discount + Size Modifier + Addons x Qty)
+  const { subtotal, originalSubtotal } = items.reduce(
+    (acc, item) => {
+      const pricing = getItemPricing(item);
+      acc.subtotal += pricing.lineTotal;
+      acc.originalSubtotal += pricing.originalLineTotal;
+      return acc;
+    },
+    { subtotal: 0, originalSubtotal: 0 }
   );
-  const safeDiscount = Math.min(Number(discountAmount) || 0, subtotal);
+
+  const safeDiscount = Math.min(toSafePositiveNumber(discountAmount), subtotal);
   const finalSubtotal = Math.max(0, subtotal - safeDiscount);
   const shipping = finalSubtotal >= 5000 || finalSubtotal === 0 ? 0 : 250;
   const total = finalSubtotal + shipping;
+  const totalSavings =
+    Math.max(0, originalSubtotal - subtotal) + safeDiscount;
 
-  const walletBalance = Number(wallet?.balanceInRupees || 0);
+  const walletBalance = toSafePositiveNumber(wallet?.balanceInRupees);
   const hasSufficientWalletBalance = walletBalance >= total;
 
   const userData = user?.user || user?.data || user;
@@ -218,16 +304,19 @@ const Checkout = () => {
       );
     }
     if (total > 0 && total < codPolicy.codMinOrderAmount) {
-      return `COD is available on orders of ₹${Number(
+      return `COD is available on orders of ₹${formatInr(
         codPolicy.codMinOrderAmount
-      ).toLocaleString("en-IN")} and above.`;
+      )} and above.`;
     }
     if (total > codPolicy.codMaxOrderAmount) {
-      return `For security, COD is capped at ₹${Number(
+      return `For security, COD is capped at ₹${formatInr(
         codPolicy.codMaxOrderAmount
-      ).toLocaleString("en-IN")}. Use Razorpay or LuxeResin Pay for this order.`;
+      )}. Use Razorpay or LuxeResin Pay for this order.`;
     }
-    if (formData.pincode.length === 6 && blockedPincodeSet.has(formData.pincode)) {
+    if (
+      formData.pincode.length === 6 &&
+      blockedPincodeSet.has(formData.pincode)
+    ) {
       return `COD is not serviceable for PIN ${formData.pincode}. Prepaid insured delivery is available.`;
     }
     return "";
@@ -275,7 +364,9 @@ const Checkout = () => {
     phone = formData.phone,
   }) => {
     dropoffLoggedRef.current = true;
-    const cleanPhone = String(phone || "").replace(/\D/g, "").slice(0, 10);
+    const cleanPhone = String(phone || "")
+      .replace(/\D/g, "")
+      .slice(0, 10);
     axiosInstance
       .post("/checkout/dropoff", {
         stage,
@@ -310,13 +401,17 @@ const Checkout = () => {
       if (dwellMs < 15000 || !snap.itemCount || snap.total <= 0) return;
 
       dropoffLoggedRef.current = true;
-      const cleanPhone = String(snap.phone || "").replace(/\D/g, "").slice(0, 10);
+      const cleanPhone = String(snap.phone || "")
+        .replace(/\D/g, "")
+        .slice(0, 10);
       const payload = {
         stage: "CHECKOUT_ABANDONED",
         paymentMethod: snap.method || "ONLINE",
         cartTotal: snap.total,
         itemCount: snap.itemCount,
-        failureReason: `Left checkout after ${Math.round(dwellMs / 1000)}s without placing order`,
+        failureReason: `Left checkout after ${Math.round(
+          dwellMs / 1000
+        )}s without placing order`,
         ...(cleanPhone.length === 10 ? { phone: cleanPhone } : {}),
       };
 
@@ -355,7 +450,9 @@ const Checkout = () => {
     lastCodBlockReasonRef.current = codBlockReason;
     dropoffLoggedRef.current = true;
 
-    const cleanPhone = String(formData.phone || "").replace(/\D/g, "").slice(0, 10);
+    const cleanPhone = String(formData.phone || "")
+      .replace(/\D/g, "")
+      .slice(0, 10);
     axiosInstance
       .post("/checkout/dropoff", {
         stage: "COD_BLOCKED",
@@ -407,24 +504,28 @@ const Checkout = () => {
 
       // Redux cart ko live stock ke saath update karo + naya idempotency key banao
       await dispatch(fetchCart()).unwrap();
-      checkoutAttemptKeyRef.current = crypto.randomUUID();
+      checkoutAttemptKeyRef.current = generateIdempotencyKey();
       setStockModalOpen(false);
       setStockConflicts([]);
 
       if (syncedItems.length === 0) {
-        toast.success("Sold-out items removed. Exploring fresh resin artifacts ✨");
+        toast.success(
+          "Sold-out items removed. Exploring fresh resin artifacts ✨"
+        );
         navigate("/products");
         return;
       }
 
-      toast.success("Bag updated to live vault stock — you can complete payment now ✨");
+      toast.success(
+        "Bag updated to live vault stock — you can complete payment now ✨"
+      );
     } catch (err) {
       toast.error(getErrorMessage(err, "Failed to sync bag with live stock."));
     } finally {
-      setSyncingStock(false);
+      if (isMountedRef.current) setSyncingStock(false);
     }
   };
-  
+
   // LUXERESIN PAY — 6-DIGIT PIN AUTHORIZATION CALLBACK
   const handleWalletCheckoutConfirm = async (walletPin) => {
     const cleanAddress = pendingAddressRef.current || getSanitizedAddress();
@@ -439,10 +540,9 @@ const Checkout = () => {
       });
 
       // Order confirm -> naya attempt key reset karo & cart clear karo
-      checkoutAttemptKeyRef.current = crypto.randomUUID();
+      checkoutAttemptKeyRef.current = generateIdempotencyKey();
       setPinModalOpen(false);
       orderCompletedRef.current = true;
-      setIsOrderSuccess(true);
       setIsOrderSuccess(true);
       dispatch(clearCartOnLogout());
       toast.success(
@@ -450,7 +550,7 @@ const Checkout = () => {
       );
       navigate("/my-orders");
     } catch (err) {
-      setProcessingPayment(false);
+      if (isMountedRef.current) setProcessingPayment(false);
       if (handleStockConflictError(err)) return;
       toast.error(
         getErrorMessage(err, "LuxeResin Pay checkout failed. Please try again.")
@@ -549,7 +649,7 @@ const Checkout = () => {
       }
 
       const isLoaded = await loadRazorpayScript();
-      if (!isLoaded) {
+      if (!isLoaded || typeof window.Razorpay !== "function") {
         toast.error("Razorpay failed to load. Check your internet connection.");
         setProcessingPayment(false);
         return;
@@ -608,7 +708,7 @@ const Checkout = () => {
             toast.error(
               getErrorMessage(verifyError, "Payment Verification Failed!")
             );
-            setProcessingPayment(false);
+            if (isMountedRef.current) setProcessingPayment(false);
           }
         },
         modal: {
@@ -616,11 +716,12 @@ const Checkout = () => {
             reportCheckoutDropoff({
               stage: "RAZORPAY_DISMISSED",
               method: "ONLINE",
-              reason: "Customer closed Razorpay payment popup before completing payment",
+              reason:
+                "Customer closed Razorpay payment popup before completing payment",
               phone: cleanAddress.phone,
             });
             toast.error("Payment window closed.");
-            setProcessingPayment(false);
+            if (isMountedRef.current) setProcessingPayment(false);
           },
         },
         prefill: {
@@ -629,7 +730,7 @@ const Checkout = () => {
           contact: cleanAddress.phone,
         },
         theme: {
-          color: "#D4AF37",
+          color: "#1B4B9C",
         },
       };
 
@@ -645,11 +746,11 @@ const Checkout = () => {
         toast.error(
           response?.error?.description || "Payment Failed or Cancelled!"
         );
-        setProcessingPayment(false);
+        if (isMountedRef.current) setProcessingPayment(false);
       });
       rzpWindow.open();
     } catch (error) {
-      setProcessingPayment(false);
+      if (isMountedRef.current) setProcessingPayment(false);
       if (handleStockConflictError(error)) return;
       toast.error(getErrorMessage(error, "Failed to initiate payment."));
     }
@@ -674,7 +775,7 @@ const Checkout = () => {
       toast.success("Order Placed Successfully! 🎉");
       navigate("/my-orders");
     } catch (error) {
-      setProcessingPayment(false);
+      if (isMountedRef.current) setProcessingPayment(false);
       if (handleStockConflictError(error)) return;
       toast.error(getErrorMessage(error, "Failed to process order."));
     }
@@ -682,65 +783,223 @@ const Checkout = () => {
 
   if (cartLoading && !cart) {
     return (
-      <div className="min-h-screen bg-[#050505] flex justify-center items-center text-[#D4AF37] font-black uppercase tracking-widest text-sm animate-pulse">
-        Preparing Secure Vault Checkout...
+      <div className="min-h-screen bg-gradient-to-b from-[#1B4B9C] via-[#346DC3] to-[#508AD9] flex justify-center items-center px-4">
+        <div className="bg-[#FFFDFB]/94 backdrop-blur-xl border border-white rounded-[28px] px-8 py-7 shadow-[0_28px_60px_-15px_rgba(12,35,82,0.5)] flex flex-col items-center gap-4 text-center">
+          <div className="w-11 h-11 rounded-full border-4 border-[#DCE9FA] border-t-[#1B4B9C] animate-spin" />
+          <p className="font-black text-[#462E25] uppercase tracking-[0.24em] text-xs">
+            Preparing Secure Vault Checkout...
+          </p>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="bg-[#050505] min-h-screen py-12 md:py-20 text-gray-300 relative overflow-x-clip">
-      {/* Subtle 3D Ambient Gold Lighting */}
-      <div className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-[700px] h-[300px] bg-[#D4AF37]/8 blur-[120px] rounded-full" />
+    <div className="relative min-h-screen bg-[#2C64BC] py-12 md:py-20 text-[#462E25] overflow-x-clip selection:bg-[#FFFDFB]/35 selection:text-[#1B4B9C]">
+      <style>{`
+        @keyframes cloudGlideLeft {
+          0% { transform: translate3d(0%, 0, 0); }
+          100% { transform: translate3d(-50%, 0, 0); }
+        }
+        @keyframes cloudGlideRight {
+          0% { transform: translate3d(-50%, 0, 0); }
+          100% { transform: translate3d(0%, 0, 0); }
+        }
+        @keyframes sheenSweep {
+          0% { transform: translateX(-140%) skewX(-20deg); }
+          100% { transform: translateX(240%) skewX(-20deg); }
+        }
+        @keyframes letterPop3D {
+          0% {
+            opacity: 0;
+            transform: translate3d(0, 26px, 0) scale(0.75) rotateX(-55deg);
+            filter: blur(6px);
+          }
+          65% {
+            opacity: 1;
+            transform: translate3d(0, -4px, 0) scale(1.06) rotateX(8deg);
+            filter: blur(0px);
+          }
+          100% {
+            opacity: 1;
+            transform: translate3d(0, 0, 0) scale(1) rotateX(0deg);
+            filter: blur(0px);
+          }
+        }
+
+        .animate-cloud-band-slow { animation: cloudGlideLeft 52s linear infinite; }
+        .animate-cloud-band-mid { animation: cloudGlideRight 38s linear infinite; }
+        .animate-cloud-band-fast { animation: cloudGlideLeft 28s linear infinite; }
+
+        .text-3d-sky {
+          color: #FFFDFB;
+          text-shadow:
+            0 1px 0 #DCE9FA,
+            0 2px 0 #A8C6F0,
+            0 3px 0 #6D9BDF,
+            0 4px 0 #3767B4,
+            0 5px 0 #214789,
+            0 14px 28px rgba(10, 29, 68, 0.62);
+        }
+        .text-3d-sky-accent {
+          color: #F7ECE6;
+          text-shadow:
+            0 1px 0 #E7D2C6,
+            0 2px 0 #C59F8B,
+            0 3px 0 #8F644F,
+            0 4px 0 #5C3D30,
+            0 12px 24px rgba(24, 18, 36, 0.58);
+        }
+
+        .letter-3d-pop {
+          display: inline-block;
+          opacity: 0;
+          transform-origin: bottom center;
+          will-change: transform, opacity;
+          animation: letterPop3D 0.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+
+        .btn-sheen::after {
+          content: "";
+          position: absolute;
+          inset: 0;
+          width: 45%;
+          background: linear-gradient(90deg, transparent, rgba(255,255,255,0.38), transparent);
+          transform: translateX(-140%) skewX(-20deg);
+        }
+        .btn-sheen:hover::after {
+          animation: sheenSweep 0.85s ease-out;
+        }
+      `}</style>
+
+      {/* FULL-HEIGHT UNIFIED SKY BLUE & FLOWING CLOUDS BACKDROP */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-gradient-to-b from-[#1B4B9C] via-[#346DC3] via-50% to-[#508AD9]"
+      >
+        <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-[780px] h-[340px] rounded-full bg-[#B9D8FF]/28 blur-[120px]" />
+
+        <div className="absolute inset-x-0 top-[2%] h-52 flex w-[200%] will-change-transform animate-cloud-band-slow">
+          {[0, 1].map((panel) => (
+            <div key={panel} className="relative w-1/2 h-full shrink-0">
+              <CloudCluster className="absolute top-6 left-[5%]" scale={1.15} />
+              <CloudCluster className="absolute top-20 left-[38%]" scale={0.85} />
+              <CloudCluster className="absolute top-6 left-[72%]" scale={1.1} />
+            </div>
+          ))}
+        </div>
+
+        <div className="absolute inset-x-0 top-[30%] h-52 flex w-[200%] will-change-transform animate-cloud-band-mid">
+          {[0, 1].map((panel) => (
+            <div key={panel} className="relative w-1/2 h-full shrink-0">
+              <CloudCluster className="absolute top-12 left-[14%]" scale={1.2} />
+              <CloudCluster className="absolute top-4 left-[54%]" scale={0.95} />
+              <CloudCluster className="absolute top-16 left-[84%]" scale={1.05} />
+            </div>
+          ))}
+        </div>
+
+        <div className="absolute inset-x-0 top-[62%] h-56 flex w-[200%] will-change-transform animate-cloud-band-fast">
+          {[0, 1].map((panel) => (
+            <div key={panel} className="relative w-1/2 h-full shrink-0">
+              <CloudCluster className="absolute top-10 left-[8%]" scale={1.2} />
+              <CloudCluster className="absolute top-22 left-[46%]" scale={0.95} />
+              <CloudCluster className="absolute top-8 left-[78%]" scale={1.15} />
+            </div>
+          ))}
+        </div>
+
+        <div className="absolute inset-x-0 bottom-[2%] h-48 flex w-[200%] will-change-transform animate-cloud-band-slow">
+          {[0, 1].map((panel) => (
+            <div key={panel} className="relative w-1/2 h-full shrink-0">
+              <CloudCluster className="absolute top-10 left-[6%]" scale={1.25} />
+              <CloudCluster className="absolute top-6 left-[44%]" scale={1.05} />
+              <CloudCluster className="absolute top-14 left-[76%]" scale={1.2} />
+            </div>
+          ))}
+        </div>
+      </div>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
-        {/* Back Button */}
+        {/* Back Button Pill */}
         <button
           type="button"
           onClick={() => navigate("/cart")}
-          className="mb-8 inline-flex items-center gap-2 text-xs font-black uppercase tracking-[0.2em] text-gray-400 hover:text-[#D4AF37] transition-colors cursor-pointer"
+          className="mb-7 inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#FFFDFB]/90 hover:bg-[#FFFDFB] backdrop-blur-xl border border-white text-[11px] font-black uppercase tracking-[0.18em] text-[#462E25] hover:text-[#1B4B9C] shadow-[0_12px_26px_-10px_rgba(16,42,92,0.42)] hover:-translate-x-0.5 transition-all cursor-pointer"
         >
           <span>←</span> Back to Vault Bag
         </button>
 
-        {/* HEADER + 3D PROGRESS STEPPER */}
-        <div className="mb-12 border-b border-white/10 pb-8 flex flex-col md:flex-row md:items-end justify-between gap-6">
-          <div>
-            <p className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.4em] mb-2">
-              Encrypted Acquisition
-            </p>
-            <h1 className="text-4xl md:text-5xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] tracking-tight drop-shadow-[0_6px_20px_rgba(212,175,55,0.25)]">
-              Secure Checkout
+        {/* HEADER + FROSTED PROGRESS STEPPER */}
+        <div className="mb-10 border-b border-white/25 pb-7 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+          <div className="space-y-3">
+            <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#FFFDFB]/92 border border-white backdrop-blur-xl shadow-[0_12px_28px_-10px_rgba(16,42,92,0.45)]">
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#356EC4] opacity-75" />
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#356EC4]" />
+              </span>
+              <span className="text-[10px] sm:text-[11px] font-extrabold text-[#462E25] uppercase tracking-[0.24em]">
+                Encrypted Acquisition
+              </span>
+            </div>
+
+            <h1
+              aria-label="Secure Checkout"
+              className="text-4xl sm:text-5xl font-black tracking-tight leading-[1.08]"
+              style={{ perspective: "900px" }}
+            >
+              <span aria-hidden="true" className="inline-flex flex-wrap gap-x-[0.26em]">
+                {[
+                  { word: "Secure", cls: "text-3d-sky", offset: 0 },
+                  { word: "Checkout", cls: "text-3d-sky-accent", offset: 7 },
+                ].map(({ word, cls, offset }) => (
+                  <span key={word} className="inline-block whitespace-nowrap">
+                    {word.split("").map((char, idx) => (
+                      <span
+                        key={`${word}-${idx}`}
+                        className={`letter-3d-pop ${cls}`}
+                        style={{ animationDelay: `${(offset + idx) * 52}ms` }}
+                      >
+                        {char}
+                      </span>
+                    ))}
+                  </span>
+                ))}
+              </span>
             </h1>
           </div>
 
-          {/* Luxury Stepper */}
-          <div className="flex items-center gap-3 text-[10px] font-black uppercase tracking-widest">
-            <span className="text-gray-500">01. Bag</span>
-            <span className="w-6 h-px bg-[#D4AF37]/40" />
-            <span className="px-3 py-1.5 rounded-sm bg-[#D4AF37]/15 border border-[#D4AF37]/50 text-[#FCF6BA] shadow-[0_0_20px_rgba(212,175,55,0.2)]">
+          {/* Frosted 3-Step Acquisition Stepper */}
+          <div className="inline-flex items-center flex-wrap gap-2 sm:gap-3 px-4 py-2.5 rounded-2xl bg-[#FFFDFB]/90 backdrop-blur-xl border border-white shadow-[0_16px_34px_-12px_rgba(16,42,92,0.42)] text-[10px] font-black uppercase tracking-widest self-start lg:self-auto">
+            <span className="text-emerald-700 flex items-center gap-1">
+              <span>✓</span> 01. Bag
+            </span>
+            <span className="w-5 h-px bg-[#2B5CA8]/35" />
+            <span className="px-3 py-1 rounded-full bg-[#462E25] text-[#F7ECE6] shadow-sm">
               02. Checkout
             </span>
-            <span className="w-6 h-px bg-white/10" />
-            <span className="text-gray-600">03. Vaulted</span>
+            <span className="w-5 h-px bg-[#462E25]/20" />
+            <span className="text-[#462E25]/45">03. Vaulted</span>
           </div>
         </div>
 
-        <div className="flex flex-col lg:flex-row gap-10 xl:gap-12 items-start">
-          {/* LEFT: 3D ELEVATED SHIPPING & PAYMENT CARD */}
-          <div className="w-full lg:w-2/3">
-            <div className="bg-gradient-to-b from-[#0e0e0e] to-[#080808] p-6 sm:p-8 md:p-10 rounded-2xl border border-white/10 border-t-white/20 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.95),0_0_35px_rgba(212,175,55,0.06)]">
-              <div className="flex items-center justify-between mb-8 border-b border-white/5 pb-5">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 xl:gap-10 items-start">
+          {/* LEFT: FROSTED GLASS SHIPPING & PAYMENT CARD */}
+          <div className="lg:col-span-8">
+            <div className="relative overflow-hidden bg-[#FFFDFB]/94 backdrop-blur-xl p-6 sm:p-8 md:p-10 rounded-[28px] border border-white shadow-[0_32px_70px_-18px_rgba(12,35,82,0.52),0_12px_30px_-12px_rgba(70,46,37,0.16)]">
+              <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-[#1B4B9C] via-[#508AD9] to-[#462E25]" />
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-8 border-b border-[#462E25]/10 pb-5">
                 <div>
-                  <p className="text-[9px] font-black uppercase tracking-[0.3em] text-[#D4AF37]">
+                  <p className="text-[10px] font-black uppercase tracking-[0.26em] text-[#2B5CA8]">
                     Step 01
                   </p>
-                  <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight mt-1">
+                  <h2 className="text-xl sm:text-2xl font-black text-[#462E25] tracking-tight mt-0.5">
                     Shipping Information
                   </h2>
                 </div>
-                <span className="text-[10px] font-black uppercase tracking-widest text-gray-500 hidden sm:inline">
-                  Pan-India Insured Delivery
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E5EFFA] text-[#1B4B9C] text-[10px] font-black uppercase tracking-widest self-start sm:self-auto">
+                  🚚 Pan-India Insured Delivery
                 </span>
               </div>
 
@@ -749,10 +1008,10 @@ const Checkout = () => {
                 onSubmit={handlePreCheckout}
                 className="space-y-6"
               >
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400">
-                      Full Name
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-[#462E25]/75 block">
+                      Full Name *
                     </label>
                     <input
                       type="text"
@@ -762,13 +1021,13 @@ const Checkout = () => {
                       maxLength={80}
                       placeholder="Enter recipient full name"
                       required
-                      className="w-full px-4 py-3.5 bg-[#050505] border border-white/10 rounded-lg text-sm text-white placeholder-gray-600 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)] focus:border-[#D4AF37] focus:shadow-[inset_0_2px_6px_rgba(0,0,0,0.8),0_0_15px_rgba(212,175,55,0.2)] outline-none transition-all"
+                      className="w-full px-4 py-3.5 bg-[#F4F8FD] border border-[#462E25]/15 rounded-xl text-sm font-semibold text-[#462E25] placeholder-[#462E25]/40 shadow-[inset_0_2px_5px_rgba(27,75,156,0.06)] focus:bg-[#FFFDFB] focus:border-[#2B5CA8] focus:ring-2 focus:ring-[#356EC4]/20 outline-none transition-all"
                     />
                   </div>
 
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400">
-                      Phone Number (10 Digits)
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-[#462E25]/75 block">
+                      Phone Number (10 Digits) *
                     </label>
                     <input
                       type="tel"
@@ -779,14 +1038,14 @@ const Checkout = () => {
                       maxLength={10}
                       placeholder="9876543210"
                       required
-                      className="w-full px-4 py-3.5 bg-[#050505] border border-white/10 rounded-lg text-sm text-white placeholder-gray-600 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)] focus:border-[#D4AF37] focus:shadow-[inset_0_2px_6px_rgba(0,0,0,0.8),0_0_15px_rgba(212,175,55,0.2)] outline-none transition-all"
+                      className="w-full px-4 py-3.5 bg-[#F4F8FD] border border-[#462E25]/15 rounded-xl text-sm font-semibold text-[#462E25] placeholder-[#462E25]/40 shadow-[inset_0_2px_5px_rgba(27,75,156,0.06)] focus:bg-[#FFFDFB] focus:border-[#2B5CA8] focus:ring-2 focus:ring-[#356EC4]/20 outline-none transition-all"
                     />
                   </div>
                 </div>
 
-                <div className="space-y-2">
-                  <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400">
-                    Street Address / Landmark
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black uppercase tracking-[0.2em] text-[#462E25]/75 block">
+                    Street Address / Landmark *
                   </label>
                   <input
                     type="text"
@@ -796,14 +1055,14 @@ const Checkout = () => {
                     maxLength={200}
                     placeholder="House No., Street, Area, Landmark"
                     required
-                    className="w-full px-4 py-3.5 bg-[#050505] border border-white/10 rounded-lg text-sm text-white placeholder-gray-600 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)] focus:border-[#D4AF37] focus:shadow-[inset_0_2px_6px_rgba(0,0,0,0.8),0_0_15px_rgba(212,175,55,0.2)] outline-none transition-all"
+                    className="w-full px-4 py-3.5 bg-[#F4F8FD] border border-[#462E25]/15 rounded-xl text-sm font-semibold text-[#462E25] placeholder-[#462E25]/40 shadow-[inset_0_2px_5px_rgba(27,75,156,0.06)] focus:bg-[#FFFDFB] focus:border-[#2B5CA8] focus:ring-2 focus:ring-[#356EC4]/20 outline-none transition-all"
                   />
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400">
-                      City
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-[#462E25]/75 block">
+                      City *
                     </label>
                     <input
                       type="text"
@@ -813,13 +1072,13 @@ const Checkout = () => {
                       maxLength={60}
                       placeholder="e.g., Patna"
                       required
-                      className="w-full px-4 py-3.5 bg-[#050505] border border-white/10 rounded-lg text-sm text-white placeholder-gray-600 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)] focus:border-[#D4AF37] focus:shadow-[inset_0_2px_6px_rgba(0,0,0,0.8),0_0_15px_rgba(212,175,55,0.2)] outline-none transition-all"
+                      className="w-full px-4 py-3.5 bg-[#F4F8FD] border border-[#462E25]/15 rounded-xl text-sm font-semibold text-[#462E25] placeholder-[#462E25]/40 shadow-[inset_0_2px_5px_rgba(27,75,156,0.06)] focus:bg-[#FFFDFB] focus:border-[#2B5CA8] focus:ring-2 focus:ring-[#356EC4]/20 outline-none transition-all"
                     />
                   </div>
 
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400">
-                      State
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-[#462E25]/75 block">
+                      State *
                     </label>
                     <input
                       type="text"
@@ -829,13 +1088,13 @@ const Checkout = () => {
                       maxLength={60}
                       placeholder="e.g., Bihar"
                       required
-                      className="w-full px-4 py-3.5 bg-[#050505] border border-white/10 rounded-lg text-sm text-white placeholder-gray-600 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)] focus:border-[#D4AF37] focus:shadow-[inset_0_2px_6px_rgba(0,0,0,0.8),0_0_15px_rgba(212,175,55,0.2)] outline-none transition-all"
+                      className="w-full px-4 py-3.5 bg-[#F4F8FD] border border-[#462E25]/15 rounded-xl text-sm font-semibold text-[#462E25] placeholder-[#462E25]/40 shadow-[inset_0_2px_5px_rgba(27,75,156,0.06)] focus:bg-[#FFFDFB] focus:border-[#2B5CA8] focus:ring-2 focus:ring-[#356EC4]/20 outline-none transition-all"
                     />
                   </div>
 
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400">
-                      PIN Code
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-black uppercase tracking-[0.2em] text-[#462E25]/75 block">
+                      PIN Code *
                     </label>
                     <input
                       type="text"
@@ -846,77 +1105,74 @@ const Checkout = () => {
                       maxLength={6}
                       placeholder="800001"
                       required
-                      className="w-full px-4 py-3.5 bg-[#050505] border border-white/10 rounded-lg text-sm text-white placeholder-gray-600 shadow-[inset_0_2px_6px_rgba(0,0,0,0.8)] focus:border-[#D4AF37] focus:shadow-[inset_0_2px_6px_rgba(0,0,0,0.8),0_0_15px_rgba(212,175,55,0.2)] outline-none transition-all"
+                      className="w-full px-4 py-3.5 bg-[#F4F8FD] border border-[#462E25]/15 rounded-xl text-sm font-semibold text-[#462E25] placeholder-[#462E25]/40 shadow-[inset_0_2px_5px_rgba(27,75,156,0.06)] focus:bg-[#FFFDFB] focus:border-[#2B5CA8] focus:ring-2 focus:ring-[#356EC4]/20 outline-none transition-all"
                     />
                   </div>
                 </div>
 
-                {/* PAYMENT METHOD SELECTION (3D INTERACTIVE TILES) */}
-                <div className="pt-8 mt-8 border-t border-white/10">
-                  <p className="text-[9px] font-black uppercase tracking-[0.3em] text-[#D4AF37]">
+                {/* PAYMENT METHOD SELECTION (INTERACTIVE GLASS TILES) */}
+                <div className="pt-8 mt-8 border-t border-[#462E25]/10">
+                  <p className="text-[10px] font-black uppercase tracking-[0.26em] text-[#2B5CA8]">
                     Step 02
                   </p>
-                  <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight mt-1 mb-6">
+                  <h2 className="text-xl sm:text-2xl font-black text-[#462E25] tracking-tight mt-0.5 mb-6">
                     Payment Method
                   </h2>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     {/* LUXERESIN PAY TILE (FULL WIDTH FEATURED) */}
                     <label
-                      className={`sm:col-span-2 relative flex items-start justify-between gap-4 p-5 rounded-xl border cursor-pointer transition-all duration-300 ${
+                      className={`sm:col-span-2 relative flex flex-col sm:flex-row items-start justify-between gap-4 p-5 rounded-2xl border cursor-pointer transition-all duration-300 ${
                         activePaymentMethod === "LUXERESIN_PAY"
-                          ? "bg-gradient-to-r from-[#1a1509] via-[#120f07] to-[#0a0906] border-[#D4AF37] shadow-[0_12px_35px_-10px_rgba(212,175,55,0.4),inset_0_1px_0_rgba(252,246,186,0.3)] -translate-y-0.5"
-                          : "bg-[#070707] border-[#D4AF37]/25 hover:border-[#D4AF37]/60"
+                          ? "bg-gradient-to-r from-[#E5EFFA] via-[#F4F8FD] to-[#FFFDFB] border-[#1B4B9C] ring-2 ring-[#356EC4]/20 shadow-[0_14px_30px_-12px_rgba(27,75,156,0.35)] -translate-y-0.5"
+                          : "bg-[#F4F8FD] border-[#462E25]/15 hover:border-[#2B5CA8]/50 hover:bg-[#E5EFFA]/55"
                       }`}
                     >
-                      <div className="flex items-start gap-4">
+                      <div className="flex items-start gap-3.5">
                         <input
                           type="radio"
                           name="payment"
                           checked={activePaymentMethod === "LUXERESIN_PAY"}
                           onChange={() => setPaymentMethod("LUXERESIN_PAY")}
-                          className="mt-1 w-4 h-4 accent-[#D4AF37] cursor-pointer"
+                          className="mt-1 w-4 h-4 accent-[#1B4B9C] cursor-pointer"
                         />
                         <div>
                           <div className="flex items-center flex-wrap gap-2">
-                            <span className="text-sm font-black text-[#FCF6BA] tracking-wide">
+                            <span className="text-sm sm:text-base font-black text-[#462E25] tracking-tight">
                               ✦ LuxeResin Pay
                             </span>
-                            <span className="text-[9px] bg-gradient-to-r from-[#BF953F] to-[#FCF6BA] text-black px-2 py-0.5 rounded-sm font-black uppercase tracking-widest">
+                            <span className="text-[9px] bg-[#462E25] text-[#F7ECE6] px-2.5 py-0.5 rounded-full font-black uppercase tracking-widest">
                               1-Tap PIN
                             </span>
                             {wallet?.isFrozen && (
-                              <span className="text-[9px] bg-red-500/20 text-red-400 border border-red-500/30 px-2 py-0.5 rounded-sm font-black uppercase tracking-widest">
+                              <span className="text-[9px] bg-red-100 text-red-700 border border-red-200 px-2.5 py-0.5 rounded-full font-black uppercase tracking-widest">
                                 Frozen
                               </span>
                             )}
                           </div>
 
-                          <p className="text-xs text-gray-300 mt-1.5">
+                          <p className="text-xs font-semibold text-[#462E25]/80 mt-1.5">
                             Available Vault Balance:{" "}
                             <span
                               className={`font-black ${
                                 hasSufficientWalletBalance
-                                  ? "text-emerald-400"
-                                  : "text-amber-400"
+                                  ? "text-emerald-700"
+                                  : "text-amber-700"
                               }`}
                             >
                               {walletLoading
                                 ? "Checking..."
-                                : `₹${walletBalance.toLocaleString("en-IN", {
-                                    minimumFractionDigits: 2,
-                                    maximumFractionDigits: 2,
-                                  })}`}
+                                : `₹${formatInr(walletBalance, 2)}`}
                             </span>
                           </p>
 
-                          <p className="text-[11px] text-gray-400 mt-1">
+                          <p className="text-[11px] font-medium text-[#462E25]/65 mt-1 leading-relaxed">
                             {walletLoading
                               ? "Syncing encrypted store credit..."
                               : !hasSufficientWalletBalance
-                              ? `Add ₹${Math.ceil(
-                                  total - walletBalance
-                                ).toLocaleString("en-IN")} more to pay with LuxeResin Pay.`
+                              ? `Add ₹${formatInr(
+                                  Math.ceil(total - walletBalance)
+                                )} more to pay with LuxeResin Pay.`
                               : !wallet?.pinSet
                               ? "Quick 6-digit PIN setup will open on confirmation."
                               : "Instant zero-fee checkout with 6-digit PIN & instant cancellation refunds."}
@@ -928,7 +1184,7 @@ const Checkout = () => {
                         <Link
                           to="/luxeresin-pay"
                           onClick={(e) => e.stopPropagation()}
-                          className="shrink-0 px-3 py-1.5 rounded-sm bg-[#D4AF37] text-black text-[10px] font-black uppercase tracking-widest hover:bg-[#FCF6BA] transition-colors"
+                          className="shrink-0 px-4 py-2 rounded-full bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-[10px] font-extrabold uppercase tracking-widest shadow-sm transition-colors self-end sm:self-center"
                         >
                           + Add Money
                         </Link>
@@ -937,12 +1193,12 @@ const Checkout = () => {
 
                     {/* COD TILE (LIVE RISK GUARD PROTECTED) */}
                     <label
-                      className={`relative flex items-start gap-4 p-5 rounded-xl border transition-all duration-300 ${
+                      className={`relative flex items-start gap-3.5 p-5 rounded-2xl border transition-all duration-300 ${
                         !isCodAllowed
-                          ? "bg-[#060606] border-white/5 opacity-55 cursor-not-allowed"
+                          ? "bg-[#F4F8FD]/55 border-[#462E25]/10 opacity-70 cursor-not-allowed"
                           : activePaymentMethod === "COD"
-                          ? "bg-gradient-to-b from-[#17140b] to-[#0b0a06] border-[#D4AF37] shadow-[0_12px_30px_-10px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(252,246,186,0.25)] -translate-y-0.5 cursor-pointer"
-                          : "bg-[#070707] border-white/10 hover:border-white/25 cursor-pointer"
+                          ? "bg-[#FFFDFB] border-[#1B4B9C] ring-2 ring-[#356EC4]/20 shadow-[0_14px_28px_-12px_rgba(27,75,156,0.32)] -translate-y-0.5 cursor-pointer"
+                          : "bg-[#F4F8FD] border-[#462E25]/15 hover:border-[#2B5CA8]/45 cursor-pointer"
                       }`}
                     >
                       <input
@@ -951,23 +1207,23 @@ const Checkout = () => {
                         disabled={!isCodAllowed}
                         checked={activePaymentMethod === "COD"}
                         onChange={() => isCodAllowed && setPaymentMethod("COD")}
-                        className="mt-1 w-4 h-4 accent-[#D4AF37] cursor-pointer disabled:cursor-not-allowed"
+                        className="mt-1 w-4 h-4 accent-[#1B4B9C] cursor-pointer disabled:cursor-not-allowed"
                       />
                       <div>
                         <div className="flex items-center flex-wrap gap-2">
-                          <span className="text-sm font-black text-white tracking-wide">
+                          <span className="text-sm font-black text-[#462E25] tracking-tight">
                             Pay on Delivery
                           </span>
                           {!isCodAllowed && (
-                            <span className="text-[9px] bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-sm font-black uppercase tracking-widest">
+                            <span className="text-[9px] bg-amber-100 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full font-black uppercase tracking-wider">
                               Prepaid Only
                             </span>
                           )}
                         </div>
-                        <span className="text-[10px] font-bold uppercase tracking-widest text-[#D4AF37]/80 block mt-0.5">
+                        <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#2B5CA8] block mt-0.5">
                           Cash / UPI at Doorstep
                         </span>
-                        <span className="text-xs text-gray-400 block mt-2 leading-relaxed">
+                        <span className="text-xs font-medium text-[#462E25]/70 block mt-2 leading-relaxed">
                           {isCodAllowed
                             ? "Pay securely when your handcrafted resin artifact arrives."
                             : codBlockReason}
@@ -977,10 +1233,10 @@ const Checkout = () => {
 
                     {/* RAZORPAY ONLINE TILE */}
                     <label
-                      className={`relative flex items-start gap-4 p-5 rounded-xl border cursor-pointer transition-all duration-300 ${
+                      className={`relative flex items-start gap-3.5 p-5 rounded-2xl border cursor-pointer transition-all duration-300 ${
                         activePaymentMethod === "ONLINE"
-                          ? "bg-gradient-to-b from-[#17140b] to-[#0b0a06] border-[#D4AF37] shadow-[0_12px_30px_-10px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(252,246,186,0.25)] -translate-y-0.5"
-                          : "bg-[#070707] border-white/10 hover:border-white/25"
+                          ? "bg-[#FFFDFB] border-[#1B4B9C] ring-2 ring-[#356EC4]/20 shadow-[0_14px_28px_-12px_rgba(27,75,156,0.32)] -translate-y-0.5"
+                          : "bg-[#F4F8FD] border-[#462E25]/15 hover:border-[#2B5CA8]/45"
                       }`}
                     >
                       <input
@@ -988,22 +1244,22 @@ const Checkout = () => {
                         name="payment"
                         checked={activePaymentMethod === "ONLINE"}
                         onChange={() => setPaymentMethod("ONLINE")}
-                        className="mt-1 w-4 h-4 accent-[#D4AF37] cursor-pointer"
+                        className="mt-1 w-4 h-4 accent-[#1B4B9C] cursor-pointer"
                       />
                       <div>
                         <div className="flex items-center flex-wrap gap-2">
-                          <span className="text-sm font-black text-white tracking-wide">
+                          <span className="text-sm font-black text-[#462E25] tracking-tight">
                             Pay Online
                           </span>
-                          <span className="text-[9px] bg-[#D4AF37] text-black px-2 py-0.5 rounded-sm font-black uppercase tracking-widest">
+                          <span className="text-[9px] bg-[#2B5CA8] text-[#FFFDFB] px-2.5 py-0.5 rounded-full font-black uppercase tracking-wider">
                             Instant
                           </span>
                         </div>
-                        <span className="text-[10px] font-bold uppercase tracking-widest text-[#D4AF37]/80 block mt-0.5">
+                        <span className="text-[10px] font-extrabold uppercase tracking-widest text-[#2B5CA8] block mt-0.5">
                           Razorpay Secured
                         </span>
-                        <span className="text-xs text-gray-400 block mt-2 leading-relaxed">
-                          UPI, Credit / Debit Cards & NetBanking with instant confirmation.
+                        <span className="text-xs font-medium text-[#462E25]/70 block mt-2 leading-relaxed">
+                          UPI, Credit / Debit Cards &amp; NetBanking with instant confirmation.
                         </span>
                       </div>
                     </label>
@@ -1013,68 +1269,88 @@ const Checkout = () => {
             </div>
           </div>
 
-          {/* RIGHT: 3D STICKY ORDER SUMMARY VAULT */}
-          <div className="w-full lg:w-1/3">
-            <div className="bg-gradient-to-b from-[#101010] to-[#070707] text-white p-6 sm:p-8 rounded-2xl border border-[#D4AF37]/25 border-t-[#FCF6BA]/30 shadow-[0_30px_70px_-15px_rgba(0,0,0,0.95),0_0_40px_rgba(212,175,55,0.1)] lg:sticky lg:top-24">
-              <div className="flex items-center justify-between mb-6 border-b border-white/10 pb-4">
-                <h2 className="text-lg font-black uppercase tracking-[0.2em] text-white">
-                  Vault Summary
-                </h2>
-                <span className="text-[10px] font-black uppercase tracking-widest text-[#D4AF37]">
+          {/* RIGHT: STICKY FROSTED ORDER SUMMARY VAULT */}
+          <div className="lg:col-span-4 lg:sticky lg:top-24">
+            <div className="relative overflow-hidden bg-[#FFFDFB]/95 backdrop-blur-xl text-[#462E25] p-6 sm:p-8 rounded-[28px] border border-white shadow-[0_32px_70px_-18px_rgba(12,35,82,0.55),0_12px_30px_-12px_rgba(70,46,37,0.18)]">
+              <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-[#1B4B9C] via-[#508AD9] to-[#462E25]" />
+
+              <div className="flex items-center justify-between mb-5 border-b border-[#462E25]/10 pb-4">
+                <div>
+                  <p className="text-[10px] font-black uppercase tracking-[0.24em] text-[#2B5CA8]">
+                    Order Ledger
+                  </p>
+                  <h2 className="text-lg font-black tracking-tight text-[#462E25] mt-0.5">
+                    Vault Summary
+                  </h2>
+                </div>
+                <span className="px-3 py-1 rounded-full bg-[#E5EFFA] text-[10px] font-black uppercase tracking-widest text-[#1B4B9C]">
                   {items.length} {items.length === 1 ? "Item" : "Items"}
                 </span>
               </div>
 
               {/* ITEM LIST */}
-              <div className="space-y-5 mb-6 max-h-[38vh] overflow-y-auto pr-1 scrollbar-hide">
-                {items.map((item) => {
-                  const { lineTotal, originalUnitPrice, hasDiscount } =
-                    getItemPricing(item);
-                  const addonLabels = (item.selectedAddons || [])
+              <div className="space-y-3.5 mb-6 max-h-[36vh] overflow-y-auto pr-1">
+                {items.map((item, idx) => {
+                  const {
+                    lineTotal,
+                    originalLineTotal,
+                    quantity,
+                    hasDiscount,
+                  } = getItemPricing(item);
+                  const addonLabels = (
+                    Array.isArray(item?.selectedAddons)
+                      ? item.selectedAddons
+                      : []
+                  )
                     .map(getAddonName)
                     .filter(Boolean);
+                  const rawImg = item?.product?.images?.[0];
+                  const safeImg = isSafeImageUrl(rawImg) ? rawImg : null;
 
                   return (
                     <div
-                      key={item._id}
-                      className="flex gap-4 items-start bg-[#050505]/80 p-3 rounded-xl border border-white/5"
+                      key={item?._id || `checkout-item-${idx}`}
+                      className="flex gap-3.5 items-start bg-[#F4F8FD] p-3 rounded-2xl border border-[#2B5CA8]/15"
                     >
-                      <div className="w-16 h-16 bg-[#121212] rounded-lg overflow-hidden flex-shrink-0 border border-white/10">
-                        <img
-                          src={item.product?.images?.[0]}
-                          alt={item.product?.name}
-                          className="w-full h-full object-cover"
-                        />
+                      <div className="w-16 h-16 bg-[#E5EFFA] rounded-xl overflow-hidden flex-shrink-0 border border-white shadow-sm">
+                        {safeImg ? (
+                          <img
+                            src={safeImg}
+                            alt={item?.product?.name || "Artifact"}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[10px] font-black text-[#462E25]/45">
+                            ART
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex-1 min-w-0">
-                        <h4 className="font-bold text-sm text-white truncate">
-                          {item.product?.name || "Artifact"}
+                        <h4 className="font-extrabold text-sm text-[#462E25] truncate">
+                          {item?.product?.name || "Artifact"}
                         </h4>
-                        <p className="text-[11px] text-gray-400 mt-0.5 truncate">
-                          {item.selectedSize || "Standard"} •{" "}
-                          {item.selectedColor || "Default"}
+                        <p className="text-[11px] font-semibold text-[#462E25]/65 mt-0.5 truncate">
+                          {item?.selectedSize || "Standard"} •{" "}
+                          {item?.selectedColor || "Default"}
                         </p>
                         {addonLabels.length > 0 && (
-                          <p className="text-[10px] text-[#D4AF37]/80 truncate mt-0.5">
+                          <p className="text-[10px] font-bold text-[#2B5CA8] truncate mt-0.5">
                             + {addonLabels.join(", ")}
                           </p>
                         )}
-                        <p className="text-[10px] font-black uppercase tracking-widest text-gray-500 mt-1">
-                          Qty: {item.quantity}
+                        <p className="text-[10px] font-black uppercase tracking-widest text-[#462E25]/55 mt-1">
+                          Qty: {quantity}
                         </p>
                       </div>
 
                       <div className="text-right flex-shrink-0">
-                        <p className="font-black text-sm text-[#D4AF37]">
-                          ₹{lineTotal.toLocaleString("en-IN")}
+                        <p className="font-black text-sm text-[#462E25]">
+                          ₹{formatInr(lineTotal)}
                         </p>
                         {hasDiscount && (
-                          <p className="text-[10px] text-gray-500 line-through">
-                            ₹
-                            {(originalUnitPrice * item.quantity).toLocaleString(
-                              "en-IN"
-                            )}
+                          <p className="text-[10px] font-bold text-[#462E25]/45 line-through">
+                            ₹{formatInr(originalLineTotal)}
                           </p>
                         )}
                       </div>
@@ -1084,56 +1360,68 @@ const Checkout = () => {
               </div>
 
               {/* BREAKDOWN */}
-              <div className="space-y-3.5 text-sm text-gray-400 border-t border-white/10 pt-5 mb-6 font-medium">
-                <div className="flex justify-between">
+              <div className="space-y-3 text-sm text-[#462E25]/80 border-t border-[#462E25]/10 pt-5 mb-5 font-semibold">
+                <div className="flex justify-between items-center">
                   <span>Subtotal</span>
-                  <span className="font-bold text-white">
-                    ₹{subtotal.toLocaleString("en-IN")}
+                  <span className="font-extrabold text-[#462E25]">
+                    ₹{formatInr(subtotal)}
                   </span>
                 </div>
 
                 {safeDiscount > 0 && (
-                  <div className="flex justify-between text-[#FCF6BA] font-bold">
-                    <span>Discount ({appliedCoupon})</span>
-                    <span>-₹{safeDiscount.toLocaleString("en-IN")}</span>
+                  <div className="flex justify-between items-center text-emerald-700 font-extrabold">
+                    <span>
+                      Discount {appliedCoupon ? `(${appliedCoupon})` : ""}
+                    </span>
+                    <span>-₹{formatInr(safeDiscount)}</span>
                   </div>
                 )}
 
-                <div className="flex justify-between">
+                <div className="flex justify-between items-center">
                   <span>Insured Shipping</span>
-                  <span className="font-bold text-white">
+                  <span className="font-extrabold text-[#462E25]">
                     {shipping === 0 ? (
-                      <span className="text-[#D4AF37]">Complimentary</span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-black uppercase tracking-wider">
+                        Complimentary
+                      </span>
                     ) : (
-                      `₹${shipping.toLocaleString("en-IN")}`
+                      `₹${formatInr(shipping)}`
                     )}
                   </span>
                 </div>
               </div>
 
-              {/* TOTAL */}
-              <div className="flex justify-between items-end border-t border-white/10 pt-5 mb-6">
-                <div>
-                  <span className="text-xs font-black text-gray-400 uppercase tracking-[0.2em] block">
-                    Total Payable
-                  </span>
-                  <span className="text-[10px] text-gray-500">
-                    Inclusive of all taxes
+              {/* TOTAL & SAVINGS */}
+              <div className="border-t border-[#462E25]/10 pt-5 mb-5 space-y-2.5">
+                <div className="flex justify-between items-end">
+                  <div>
+                    <span className="text-xs font-black text-[#462E25]/70 uppercase tracking-[0.2em] block">
+                      Total Payable
+                    </span>
+                    <span className="text-[10px] font-semibold text-[#462E25]/55">
+                      Inclusive of all taxes
+                    </span>
+                  </div>
+                  <span className="text-3xl font-black text-[#462E25] tracking-tight">
+                    ₹{formatInr(total)}
                   </span>
                 </div>
-                <span className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728]">
-                  ₹{total.toLocaleString("en-IN")}
-                </span>
+
+                {totalSavings > 0 && (
+                  <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-extrabold text-emerald-800 text-center">
+                    🎉 Total savings on this order: ₹{formatInr(totalSavings)}
+                  </div>
+                )}
               </div>
 
               {/* LEGAL CONSENT NOTICE (Opens in new tab so address form state is preserved) */}
-              <p className="text-[11px] text-gray-400 text-center leading-relaxed mb-5">
+              <p className="text-[11px] font-medium text-[#462E25]/65 text-center leading-relaxed mb-5">
                 By placing this order, you agree to LuxeResin Art&apos;s{" "}
                 <Link
                   to="/terms-and-conditions"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                  className="text-[#2B5CA8] font-extrabold hover:text-[#462E25] underline transition-colors"
                 >
                   Terms &amp; Conditions
                 </Link>
@@ -1142,7 +1430,7 @@ const Checkout = () => {
                   to="/privacy-policy"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                  className="text-[#2B5CA8] font-extrabold hover:text-[#462E25] underline transition-colors"
                 >
                   Privacy Policy
                 </Link>
@@ -1151,7 +1439,7 @@ const Checkout = () => {
                   to="/refund-policy"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                  className="text-[#2B5CA8] font-extrabold hover:text-[#462E25] underline transition-colors"
                 >
                   Refund Policy
                 </Link>
@@ -1160,14 +1448,14 @@ const Checkout = () => {
                   to="/shipping-policy"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                  className="text-[#2B5CA8] font-extrabold hover:text-[#462E25] underline transition-colors"
                 >
                   Shipping Policy
                 </Link>
                 .
               </p>
 
-              {/* 3D METALLIC GOLD CTA BUTTON */}
+              {/* PRIMARY ESPRESSO SHEEN CTA BUTTON */}
               <button
                 type="submit"
                 form="checkout-form"
@@ -1177,20 +1465,21 @@ const Checkout = () => {
                   (activePaymentMethod === "LUXERESIN_PAY" &&
                     (!hasSufficientWalletBalance || wallet?.isFrozen))
                 }
-                className="w-full py-4 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-xs font-black uppercase tracking-[0.2em] rounded-sm shadow-[0_12px_30px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(255,255,255,0.65)] hover:shadow-[0_18px_40px_rgba(212,175,55,0.55)] hover:-translate-y-0.5 active:translate-y-0 transform transition-all duration-300 disabled:opacity-50 disabled:hover:translate-y-0 cursor-pointer"
+                className="btn-sheen relative overflow-hidden w-full py-4 bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-xs font-extrabold uppercase tracking-[0.18em] rounded-full shadow-[0_18px_36px_-10px_rgba(16,32,68,0.55)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-300 disabled:opacity-45 disabled:hover:translate-y-0 cursor-pointer"
               >
                 {loading || processingPayment
                   ? "Processing Secure Payment..."
                   : activePaymentMethod === "LUXERESIN_PAY"
-                  ? `Pay ₹${total.toLocaleString("en-IN")} via LuxeResin Pay`
+                  ? `Pay ₹${formatInr(total)} via LuxeResin Pay`
                   : activePaymentMethod === "ONLINE"
-                  ? `Pay ₹${total.toLocaleString("en-IN")} Now`
-                  : `Confirm COD Order — ₹${total.toLocaleString("en-IN")}`}
+                  ? `Pay ₹${formatInr(total)} Now`
+                  : `Confirm COD Order — ₹${formatInr(total)}`}
               </button>
 
               {/* TRUST FOOTER */}
-              <div className="mt-6 flex justify-center items-center gap-4 text-[9px] font-bold text-gray-500 uppercase tracking-widest">
+              <div className="mt-5 pt-4 border-t border-[#462E25]/10 flex flex-wrap justify-center items-center gap-x-4 gap-y-1.5 text-[10px] font-extrabold text-[#462E25]/65 uppercase tracking-wider">
                 <span>🔒 256-Bit SSL</span>
+                <span>✦ Insured Transit</span>
                 <span>✦ Authentic Resin</span>
               </div>
             </div>
