@@ -175,6 +175,7 @@ router.post("/cart", auth, cartController.addItem);
 router.get("/cart", auth, cartController.getCart);
 router.put("/cart/items/:itemId", auth, cartController.updateQuantity);
 router.delete("/cart/items/:itemId", auth, cartController.removeItem);
+router.post("/cart/sync-stock", auth, wishlistWriteLimiter, cartController.syncCartStock);
 
 router.post("/cart/apply-coupon", auth, couponLimiter, couponController.applyCoupon);
 router.post("/admin/coupon", auth, admin, couponController.createCoupon);
