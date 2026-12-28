@@ -43,14 +43,16 @@ import AdminCodSettings from './pages/admin/AdminCodSettings.jsx';
 import AdminDropoffRadar from './pages/admin/AdminDropoffRadar.jsx';
 import AdminCustomers from './pages/admin/AdminCustomers.jsx';
 
-//wishlist
+// wishlist
 import { syncGuestWishlist, setWishlistLive } from './features/wishlist/wishlistSlice';
 import { createAuthenticatedSocket } from './utils/socket';
 import Wishlist from './pages/Wishlist.jsx';
 import SharedWishlist from './pages/SharedWishlist.jsx';
 
-//: SEO Hook Import
-import { useSEO } from './hooks/useSEO.js';
+// SEO Hook
+import { useSEO } from './hooks/useSEO';
+
+const GA_MEASUREMENT_ID = 'G-YQ3L2EVTBR';
 
 // Har route change par page ko automatically top par scroll karega
 const ScrollToTop = () => {
@@ -124,7 +126,6 @@ const NO_INDEX_PREFIXES = [
 const RouteSEO = () => {
     const { pathname } = useLocation();
 
-    // Dynamic pages (/product/:slug, /category/:slug) apna khud ka SEO set karenge
     const isDynamicPage =
         pathname.startsWith('/product/') || pathname.startsWith('/category/');
 
@@ -145,7 +146,6 @@ const RouteSEO = () => {
     } else if (staticMeta) {
         seoConfig = { ...staticMeta, path: pathname, noIndex: false };
     } else if (!isDynamicPage) {
-        // 404 Not Found pages ko Google index na kare
         seoConfig = {
             title: 'Page Not Found',
             description: 'The requested page could not be found on LuxeResin Art.',
@@ -155,6 +155,31 @@ const RouteSEO = () => {
     }
 
     useSEO(isDynamicPage ? { path: pathname } : seoConfig);
+    return null;
+};
+
+// GA4 Automatic Route Page View Tracker (localhost & /admin excluded)
+const AnalyticsTracker = () => {
+    const { pathname, search } = useLocation();
+
+    useEffect(() => {
+        const isLocalhost =
+            window.location.hostname === 'localhost' ||
+            window.location.hostname === '127.0.0.1';
+        const isAdminRoute = pathname.startsWith('/admin');
+
+        if (isLocalhost || isAdminRoute || typeof window.gtag !== 'function') {
+            return;
+        }
+
+        window.gtag('event', 'page_view', {
+            page_path: pathname + search,
+            page_location: window.location.href,
+            page_title: document.title,
+            send_to: GA_MEASUREMENT_ID,
+        });
+    }, [pathname, search]);
+
     return null;
 };
 
@@ -259,13 +284,14 @@ function App() {
             <AdminEnglishGuard />
             <ScrollToTop />
             <RouteSEO />
+            <AnalyticsTracker />
             <Toaster
                 position="top-center"
                 toastOptions={{ style: { background: '#333', color: '#fff', fontWeight: 'bold' } }}
             />
             <Navbar />
             <Routes>
-                {/* 🔓 PUBLIC ROUTES (Koi bhi visitor browse kar sakta hai) */}
+                {/* PUBLIC ROUTES */}
                 <Route path="/" element={<Home />} />
                 <Route path="/products" element={<Shop />} />
                 <Route path="/product/:slug" element={<SingleProduct />} />
@@ -284,7 +310,7 @@ function App() {
                 <Route path="/wishlist" element={<Wishlist />} />
                 <Route path="/vault/:token" element={<SharedWishlist />} />
 
-                {/* 🔒 PROTECTED ROUTES (Sirf logged-in users ke liye) */}
+                {/* PROTECTED ROUTES */}
                 <Route element={<ProtectedRoute />}>
                     <Route path="/cart" element={<Cart />} />
                     <Route path="/checkout" element={<Checkout />} />
@@ -293,7 +319,7 @@ function App() {
                     <Route path="/luxeresin-pay" element={<LuxeResinPay user={user} />} />
                 </Route>
 
-                {/* 👑 ADMIN ONLY ROUTES */}
+                {/* ADMIN ONLY ROUTES */}
                 <Route element={<ProtectedRoute allowedRoles={['Admin', 'admin']} />}>
                     <Route element={<AdminLayout />}>
                         <Route path="/admin/dashboard" element={<AdminDashboard />} />
@@ -313,7 +339,7 @@ function App() {
                     </Route>
                 </Route>
 
-                {/* 🚫 404 CATCH-ALL */}
+                {/* 404 CATCH-ALL */}
                 <Route path="*" element={<NotFound />} />
             </Routes>
             <Footer />
