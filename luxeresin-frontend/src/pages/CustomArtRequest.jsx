@@ -32,6 +32,20 @@ const getErrorMessage = (err, fallback) =>
         ? err
         : err?.response?.data?.message || err?.message || fallback;
 
+// SCULPTED 3D CLOUD PUFF CLUSTER (Home.jsx Unified Theme)
+const CloudCluster = ({ className = '', scale = 1 }) => (
+    <div
+        className={`relative pointer-events-none ${className}`}
+        style={{ transform: `scale(${scale})` }}
+    >
+        <div className="w-64 h-16 rounded-full bg-white/35 blur-[18px]" />
+        <div className="absolute -top-7 left-10 w-36 h-20 rounded-full bg-white/45 blur-[16px]" />
+        <div className="absolute -top-10 left-24 w-32 h-24 rounded-full bg-[#FFFDFB]/48 blur-[18px]" />
+        <div className="absolute -top-4 right-8 w-28 h-16 rounded-full bg-[#E8F2FF]/38 blur-[16px]" />
+        <div className="absolute top-5 left-6 w-52 h-10 rounded-full bg-[#1C468C]/25 blur-[18px]" />
+    </div>
+);
+
 const CustomArtRequest = () => {
     const navigate = useNavigate();
     const dispatch = useDispatch();
@@ -43,6 +57,7 @@ const CustomArtRequest = () => {
     const [previewUrl, setPreviewUrl] = useState(null);
     const [isDragging, setIsDragging] = useState(false);
     const [showFullPreview, setShowFullPreview] = useState(false);
+    const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
     const [textTone, setTextTone] = useState('GOLD'); // Visual preview only
 
     const [formData, setFormData] = useState({
@@ -99,10 +114,12 @@ const CustomArtRequest = () => {
     };
 
     const handleRemoveImage = () => {
-        setImage(null);
-        setPreviewUrl(null);
-        setShowFullPreview(false);
-    };
+    setImage(null);
+    setPreviewUrl(null);
+    setShowFullPreview(false);
+    setShowRemoveConfirm(false);
+    toast.success('Reference photo removed.');
+};
 
     // Dynamic Ballpark Estimate (Conversion Booster)
     const getEstimatedRange = () => {
@@ -118,7 +135,7 @@ const CustomArtRequest = () => {
         return `₹${min.toLocaleString('en-IN')} – ₹${max.toLocaleString('en-IN')}`;
     };
 
-    // Sharp Gold Rim Wrapper (Fixes Hexagon clipped border bug)
+    // Sharp Metallic Rim Wrapper (Fixes Hexagon clipped border bug)
     const getShapeClass = () => {
         switch (formData.shape) {
             case 'Round':
@@ -173,21 +190,125 @@ const CustomArtRequest = () => {
     };
 
     return (
-        <div className="bg-[#050505] min-h-screen py-12 md:py-20 text-gray-300 relative overflow-x-clip">
-            {/* Ambient 3D Gold Lighting */}
-            <div className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 w-[780px] h-[320px] bg-[#D4AF37]/8 blur-[130px] rounded-full" />
+        <div className="relative min-h-screen py-12 md:py-20 bg-[#2C64BC] text-[#462E25] selection:bg-[#FFFDFB]/35 selection:text-[#1B4B9C] overflow-x-clip">
+            <style>{`
+                @keyframes cloudGlideLeft {
+                    0% { transform: translate3d(0%, 0, 0); }
+                    100% { transform: translate3d(-50%, 0, 0); }
+                }
+                @keyframes cloudGlideRight {
+                    0% { transform: translate3d(-50%, 0, 0); }
+                    100% { transform: translate3d(0%, 0, 0); }
+                }
+                @keyframes sheenSweep {
+                    0% { transform: translateX(-140%) skewX(-20deg); }
+                    100% { transform: translateX(240%) skewX(-20deg); }
+                }
+                .animate-cloud-band-slow { animation: cloudGlideLeft 52s linear infinite; }
+                .animate-cloud-band-mid { animation: cloudGlideRight 38s linear infinite; }
+                .animate-cloud-band-fast { animation: cloudGlideLeft 28s linear infinite; }
+
+                .text-3d-sky {
+                    color: #FFFDFB;
+                    text-shadow:
+                        0 1px 0 #DCE9FA,
+                        0 2px 0 #A8C6F0,
+                        0 3px 0 #6D9BDF,
+                        0 4px 0 #3767B4,
+                        0 5px 0 #214789,
+                        0 14px 28px rgba(10, 29, 68, 0.62);
+                }
+                .text-3d-sky-accent {
+                    color: #F7ECE6;
+                    text-shadow:
+                        0 1px 0 #E7D2C6,
+                        0 2px 0 #C59F8B,
+                        0 3px 0 #8F644F,
+                        0 4px 0 #5C3D30,
+                        0 12px 24px rgba(24, 18, 36, 0.58);
+                }
+
+                .btn-sheen::after {
+                    content: "";
+                    position: absolute;
+                    inset: 0;
+                    width: 45%;
+                    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.35), transparent);
+                    transform: translateX(-140%) skewX(-20deg);
+                }
+                .btn-sheen:hover::after {
+                    animation: sheenSweep 0.85s ease-out;
+                }
+            `}</style>
+
+            {/* FULL-HEIGHT UNIFIED SKY BLUE & FLOWING CLOUDS BACKDROP */}
+            <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-gradient-to-b from-[#1B4B9C] via-[#346DC3] via-50% to-[#508AD9]"
+            >
+                <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-[780px] h-[340px] rounded-full bg-[#B9D8FF]/28 blur-[120px]" />
+
+                <div className="absolute inset-x-0 top-[2%] h-52 flex w-[200%] will-change-transform animate-cloud-band-slow">
+                    {[0, 1].map((panel) => (
+                        <div key={panel} className="relative w-1/2 h-full shrink-0">
+                            <CloudCluster className="absolute top-6 left-[5%]" scale={1.15} />
+                            <CloudCluster className="absolute top-20 left-[38%]" scale={0.85} />
+                            <CloudCluster className="absolute top-6 left-[72%]" scale={1.1} />
+                        </div>
+                    ))}
+                </div>
+
+                <div className="absolute inset-x-0 top-[28%] h-52 flex w-[200%] will-change-transform animate-cloud-band-mid">
+                    {[0, 1].map((panel) => (
+                        <div key={panel} className="relative w-1/2 h-full shrink-0">
+                            <CloudCluster className="absolute top-12 left-[14%]" scale={1.2} />
+                            <CloudCluster className="absolute top-4 left-[54%]" scale={0.95} />
+                            <CloudCluster className="absolute top-16 left-[84%]" scale={1.05} />
+                        </div>
+                    ))}
+                </div>
+
+                <div className="absolute inset-x-0 top-[58%] h-56 flex w-[200%] will-change-transform animate-cloud-band-fast">
+                    {[0, 1].map((panel) => (
+                        <div key={panel} className="relative w-1/2 h-full shrink-0">
+                            <CloudCluster className="absolute top-10 left-[8%]" scale={1.2} />
+                            <CloudCluster className="absolute top-22 left-[46%]" scale={0.95} />
+                            <CloudCluster className="absolute top-8 left-[78%]" scale={1.15} />
+                        </div>
+                    ))}
+                </div>
+
+                <div className="absolute inset-x-0 bottom-[3%] h-48 flex w-[200%] will-change-transform animate-cloud-band-slow">
+                    {[0, 1].map((panel) => (
+                        <div key={panel} className="relative w-1/2 h-full shrink-0">
+                            <CloudCluster className="absolute top-10 left-[6%]" scale={1.25} />
+                            <CloudCluster className="absolute top-6 left-[44%]" scale={1.05} />
+                            <CloudCluster className="absolute top-14 left-[76%]" scale={1.2} />
+                        </div>
+                    ))}
+                </div>
+            </div>
 
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
                 {/* HEADER */}
                 <div className="text-center max-w-3xl mx-auto mb-12">
-                    <p className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.4em] mb-3">
-                        LuxeResin Bespoke Atelier
-                    </p>
-                    <h1 className="text-4xl md:text-5xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] tracking-tight drop-shadow-[0_6px_20px_rgba(212,175,55,0.22)] mb-4">
-                        Design Your Masterpiece
+                    <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#FFFDFB]/92 border border-white backdrop-blur-xl shadow-[0_12px_28px_-10px_rgba(16,42,92,0.45)] mb-5">
+                        <span className="relative flex h-2.5 w-2.5">
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#356EC4] opacity-75" />
+                            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#356EC4]" />
+                        </span>
+                        <span className="text-[11px] font-extrabold text-[#462E25] uppercase tracking-[0.26em]">
+                            LuxeResin Bespoke Atelier
+                        </span>
+                    </div>
+
+                    <h1 className="text-4xl sm:text-5xl lg:text-6xl font-black tracking-tight leading-[1.08] mb-4">
+                        <span className="text-3d-sky">Design Your </span>
+                        <span className="text-3d-sky-accent inline-block">Masterpiece</span>
                     </h1>
-                    <p className="text-xs sm:text-sm font-bold text-gray-400 uppercase tracking-[0.18em]">
-                        Preserve wedding varmalas, memories & luxury decor in crystal-clear museum-grade resin
+
+                    <p className="text-xs sm:text-sm font-bold text-[#FFFDFB] uppercase tracking-[0.18em] drop-shadow-[0_2px_12px_rgba(12,35,82,0.72)]">
+                        Preserve wedding varmalas, memories &amp; luxury decor in crystal-clear museum-grade resin
                     </p>
                 </div>
 
@@ -200,16 +321,16 @@ const CustomArtRequest = () => {
                     ].map((item) => (
                         <div
                             key={item.step}
-                            className="bg-gradient-to-b from-[#0e0e0e] to-[#080808] p-5 rounded-xl border border-white/10 flex items-start gap-4"
+                            className="bg-[#FFFDFB]/90 backdrop-blur-xl p-5 rounded-2xl border border-white shadow-[0_18px_40px_-14px_rgba(16,42,92,0.42)] hover:-translate-y-0.5 transition-all duration-300 flex items-start gap-4"
                         >
-                            <span className="text-xs font-black text-[#D4AF37] bg-[#D4AF37]/10 border border-[#D4AF37]/30 px-2.5 py-1.5 rounded-sm font-mono">
+                            <span className="text-xs font-black text-[#F7ECE6] bg-[#462E25] px-2.5 py-1.5 rounded-lg font-mono shadow-sm shrink-0">
                                 {item.step}
                             </span>
                             <div>
-                                <h3 className="text-xs font-black uppercase tracking-widest text-white">
+                                <h3 className="text-xs font-black uppercase tracking-widest text-[#462E25]">
                                     {item.title}
                                 </h3>
-                                <p className="text-xs text-gray-400 mt-1 leading-relaxed">
+                                <p className="text-xs font-medium text-[#462E25]/75 mt-1 leading-relaxed">
                                     {item.desc}
                                 </p>
                             </div>
@@ -218,14 +339,14 @@ const CustomArtRequest = () => {
                 </div>
 
                 {!isAuthenticated && (
-                    <div className="mb-8 p-4 rounded-xl bg-amber-500/10 border border-[#D4AF37]/40 flex flex-col sm:flex-row items-center justify-between gap-3">
-                        <p className="text-xs font-bold text-[#FCF6BA]">
-                            🔒 Login required to save your commission & receive your studio quote.
+                    <div className="mb-8 p-4 sm:px-6 rounded-2xl bg-[#FFFDFB]/94 backdrop-blur-xl border border-white shadow-[0_18px_38px_-14px_rgba(16,42,92,0.45)] flex flex-col sm:flex-row items-center justify-between gap-3">
+                        <p className="text-xs font-extrabold text-[#462E25]">
+                            🔒 Login required to save your commission &amp; receive your studio quote.
                         </p>
                         <button
                             type="button"
                             onClick={() => navigate('/login')}
-                            className="px-4 py-2 bg-[#D4AF37] text-black text-[10px] font-black uppercase tracking-widest rounded-sm hover:bg-[#FCF6BA] transition-colors cursor-pointer"
+                            className="px-5 py-2.5 bg-[#462E25] text-[#F7ECE6] text-[10px] font-extrabold uppercase tracking-[0.18em] rounded-full hover:bg-[#35221B] shadow-md transition-all cursor-pointer"
                         >
                             Log In Now
                         </button>
@@ -235,13 +356,13 @@ const CustomArtRequest = () => {
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
                     {/* LEFT COLUMN: 3D STICKY LIVE RESIN VISUALIZER */}
                     <div className="lg:col-span-5 lg:sticky lg:top-24">
-                        <div className="bg-gradient-to-b from-[#101010] to-[#070707] p-6 sm:p-8 rounded-2xl border border-[#D4AF37]/25 border-t-[#FCF6BA]/30 shadow-[0_30px_70px_-15px_rgba(0,0,0,0.95),0_0_40px_rgba(212,175,55,0.08)] flex flex-col items-center">
-                            <div className="w-full flex items-center justify-between border-b border-white/10 pb-4 mb-7">
+                        <div className="bg-[#FFFDFB]/94 backdrop-blur-xl p-6 sm:p-8 rounded-[28px] border border-white shadow-[0_32px_70px_-18px_rgba(12,35,82,0.52),0_12px_30px_-12px_rgba(70,46,37,0.18)] flex flex-col items-center">
+                            <div className="w-full flex items-center justify-between border-b border-[#462E25]/10 pb-4 mb-7">
                                 <div>
-                                    <p className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.25em]">
+                                    <p className="text-[10px] font-black text-[#2B5CA8] uppercase tracking-[0.25em]">
                                         Live Studio Preview
                                     </p>
-                                    <p className="text-xs font-bold text-gray-400 mt-0.5">
+                                    <p className="text-xs font-extrabold text-[#462E25]/75 mt-0.5">
                                         {formData.shape} • {formData.dimensions.split(' ')[0]}
                                     </p>
                                 </div>
@@ -250,7 +371,7 @@ const CustomArtRequest = () => {
                                     <button
                                         type="button"
                                         onClick={() => setShowFullPreview(true)}
-                                        className="px-3 py-1.5 text-[10px] font-black uppercase tracking-widest bg-white/5 hover:bg-[#D4AF37]/20 text-[#FCF6BA] border border-white/10 hover:border-[#D4AF37]/40 rounded-sm transition-all cursor-pointer"
+                                        className="px-3.5 py-1.5 text-[10px] font-black uppercase tracking-widest bg-[#E5EFFA] hover:bg-[#2B5CA8] text-[#2B5CA8] hover:text-[#FFFDFB] border border-[#2B5CA8]/20 rounded-full transition-all cursor-pointer"
                                     >
                                         Inspect Photo ↗
                                     </button>
@@ -259,15 +380,15 @@ const CustomArtRequest = () => {
 
                             {/* 3D MOLD STAGE */}
                             <div className="relative w-full max-w-[290px] py-4 flex items-center justify-center">
-                                {/* Soft Gold Halo Under Mold */}
-                                <div className="pointer-events-none absolute inset-6 bg-[#D4AF37]/15 blur-2xl rounded-full" />
+                                {/* Soft Sky & Pearl Halo Under Mold */}
+                                <div className="pointer-events-none absolute inset-5 bg-[#6089C9]/28 blur-2xl rounded-full" />
 
-                                {/* Outer 24K Gold Rim (Works cleanly for Hexagon too) */}
+                                {/* Outer 24K Champagne-Gold Rim (Works cleanly for Hexagon too) */}
                                 <div
-                                    className={`relative w-full p-[3px] bg-gradient-to-br from-[#FCF6BA] via-[#D4AF37] to-[#6E4F12] shadow-[0_25px_50px_rgba(0,0,0,0.9),0_0_30px_rgba(212,175,55,0.22)] transition-all duration-500 ${getShapeClass()}`}
+                                    className={`relative w-full p-[3.5px] bg-gradient-to-br from-[#FCF6BA] via-[#D4AF37] to-[#7A5438] shadow-[0_26px_55px_-12px_rgba(16,42,92,0.48),0_10px_25px_-10px_rgba(70,46,37,0.32)] transition-all duration-500 ${getShapeClass()}`}
                                 >
                                     <div
-                                        className={`relative w-full h-full overflow-hidden bg-[#0a0a0a] flex items-center justify-center ${getShapeClass()}`}
+                                        className={`relative w-full h-full overflow-hidden bg-[#1B4B9C] flex items-center justify-center ${getShapeClass()}`}
                                     >
                                         {previewUrl ? (
                                             <img
@@ -276,19 +397,19 @@ const CustomArtRequest = () => {
                                                 className="w-full h-full object-cover transition-transform duration-700 hover:scale-105"
                                             />
                                         ) : (
-                                            <div className="flex flex-col items-center justify-center text-center px-6 w-full h-full bg-gradient-to-br from-[#141414] via-[#0b0b0b] to-[#17130a]">
-                                                <span className="text-4xl mb-3 opacity-80">💎</span>
-                                                <span className="text-[10px] font-black uppercase tracking-[0.22em] text-[#D4AF37]">
+                                            <div className="flex flex-col items-center justify-center text-center px-6 w-full h-full bg-gradient-to-br from-[#1B4B9C] via-[#2B5CA8] to-[#163A78]">
+                                                <span className="text-4xl mb-3 drop-shadow-md">💎</span>
+                                                <span className="text-[10px] font-black uppercase tracking-[0.22em] text-[#F7ECE6]">
                                                     {formData.shape} Resin Mold
                                                 </span>
-                                                <span className="text-[11px] text-gray-500 mt-1.5">
+                                                <span className="text-[11px] font-medium text-[#DCE9FA]/85 mt-1.5">
                                                     Upload your reference photo to preview live
                                                 </span>
                                             </div>
                                         )}
 
                                         {/* 3D Glass Resin Sheen Overlay */}
-                                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-black/35 via-transparent to-white/15" />
+                                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-[#102A5C]/30 via-transparent to-white/25" />
 
                                         {/* LIVE CUSTOM ENGRAVING TEXT */}
                                         {formData.customText && (
@@ -296,8 +417,8 @@ const CustomArtRequest = () => {
                                                 <span
                                                     className={`text-xl sm:text-2xl font-black text-center leading-tight tracking-wide break-words ${
                                                         textTone === 'GOLD'
-                                                            ? 'text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] drop-shadow-[0_4px_10px_rgba(0,0,0,0.95)]'
-                                                            : 'text-white drop-shadow-[0_4px_10px_rgba(0,0,0,0.95)]'
+                                                            ? 'text-transparent bg-clip-text bg-gradient-to-r from-[#E6C36A] via-[#FFF6C8] to-[#C89B3C] drop-shadow-[0_4px_10px_rgba(12,24,52,0.92)]'
+                                                            : 'text-[#FFFDFB] drop-shadow-[0_4px_10px_rgba(12,24,52,0.92)]'
                                                     }`}
                                                 >
                                                     {formData.customText}
@@ -311,16 +432,16 @@ const CustomArtRequest = () => {
                             {/* Text Tone Preview Switch */}
                             {formData.customText && (
                                 <div className="flex items-center gap-2 mt-4">
-                                    <span className="text-[9px] font-black uppercase tracking-widest text-gray-500">
+                                    <span className="text-[9px] font-black uppercase tracking-widest text-[#462E25]/60">
                                         Text Preview:
                                     </span>
                                     <button
                                         type="button"
                                         onClick={() => setTextTone('GOLD')}
-                                        className={`px-2.5 py-1 text-[9px] font-black uppercase tracking-widest rounded-sm border cursor-pointer ${
+                                        className={`px-3 py-1 text-[9px] font-black uppercase tracking-widest rounded-full border transition-all cursor-pointer ${
                                             textTone === 'GOLD'
-                                                ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#FCF6BA]'
-                                                : 'border-white/10 text-gray-400'
+                                                ? 'border-[#462E25] bg-[#462E25] text-[#FCF6BA] shadow-sm'
+                                                : 'border-[#462E25]/15 bg-[#F4F8FD] text-[#462E25]/70 hover:border-[#462E25]/40'
                                         }`}
                                     >
                                         Gold Foil
@@ -328,10 +449,10 @@ const CustomArtRequest = () => {
                                     <button
                                         type="button"
                                         onClick={() => setTextTone('WHITE')}
-                                        className={`px-2.5 py-1 text-[9px] font-black uppercase tracking-widest rounded-sm border cursor-pointer ${
+                                        className={`px-3 py-1 text-[9px] font-black uppercase tracking-widest rounded-full border transition-all cursor-pointer ${
                                             textTone === 'WHITE'
-                                                ? 'border-white/50 bg-white/10 text-white'
-                                                : 'border-white/10 text-gray-400'
+                                                ? 'border-[#2B5CA8] bg-[#2B5CA8] text-[#FFFDFB] shadow-sm'
+                                                : 'border-[#462E25]/15 bg-[#F4F8FD] text-[#462E25]/70 hover:border-[#2B5CA8]/40'
                                         }`}
                                     >
                                         Pearl White
@@ -340,20 +461,20 @@ const CustomArtRequest = () => {
                             )}
 
                             {/* LIVE BALLPARK ESTIMATE CARD */}
-                            <div className="w-full mt-7 pt-5 border-t border-white/10 flex items-center justify-between gap-4">
+                            <div className="w-full mt-7 pt-5 border-t border-[#462E25]/12 flex items-center justify-between gap-4">
                                 <div>
-                                    <p className="text-[9px] font-black uppercase tracking-[0.2em] text-gray-500">
+                                    <p className="text-[9px] font-extrabold uppercase tracking-[0.2em] text-[#462E25]/60">
                                         Estimated Investment
                                     </p>
-                                    <p className="text-xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] mt-0.5">
+                                    <p className="text-xl font-black text-[#462E25] mt-0.5">
                                         {getEstimatedRange()}
                                     </p>
                                 </div>
                                 <div className="text-right">
-                                    <span className="inline-block px-2.5 py-1 text-[9px] font-black uppercase tracking-widest bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 rounded-sm">
+                                    <span className="inline-block px-3 py-1 text-[9px] font-black uppercase tracking-widest bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full">
                                         Zero Upfront Fee
                                     </span>
-                                    <p className="text-[10px] text-gray-500 mt-1">
+                                    <p className="text-[10px] font-semibold text-[#462E25]/60 mt-1">
                                         Pay only after quote approval
                                     </p>
                                 </div>
@@ -365,12 +486,12 @@ const CustomArtRequest = () => {
                     <div className="lg:col-span-7">
                         <form
                             onSubmit={handleSubmit}
-                            className="bg-gradient-to-b from-[#0e0e0e] to-[#080808] p-6 sm:p-8 md:p-10 rounded-2xl border border-white/10 border-t-white/20 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.95)] space-y-8"
+                            className="bg-[#FFFDFB]/94 backdrop-blur-xl p-6 sm:p-8 md:p-10 rounded-[28px] border border-white shadow-[0_32px_70px_-18px_rgba(12,35,82,0.52),0_12px_30px_-12px_rgba(70,46,37,0.16)] space-y-8"
                         >
                             {/* 1. ART THEME CARDS */}
                             <div className="space-y-3">
-                                <label className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.25em] block">
-                                    01. Select Art Theme
+                                <label className="text-[10px] font-black text-[#2B5CA8] uppercase tracking-[0.25em] block">
+                                    1. Select Art Theme
                                 </label>
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                     {THEMES.map((theme) => {
@@ -382,16 +503,24 @@ const CustomArtRequest = () => {
                                                 onClick={() =>
                                                     setFormData((prev) => ({ ...prev, theme: theme.value }))
                                                 }
-                                                className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
+                                                className={`p-4 rounded-2xl border text-left transition-all duration-200 cursor-pointer ${
                                                     active
-                                                        ? 'bg-gradient-to-b from-[#17140b] to-[#0b0a06] border-[#D4AF37] shadow-[0_10px_25px_-10px_rgba(212,175,55,0.4)] -translate-y-0.5'
-                                                        : 'bg-[#050505] border-white/10 hover:border-white/25'
+                                                        ? 'bg-[#462E25] border-[#462E25] shadow-[0_14px_28px_-10px_rgba(70,46,37,0.55)] -translate-y-0.5'
+                                                        : 'bg-[#F4F8FD] border-[#462E25]/12 hover:border-[#2B5CA8]/45 hover:bg-[#E5EFFA]/65'
                                                 }`}
                                             >
-                                                <span className="text-[9px] font-black uppercase tracking-widest text-[#D4AF37]/80 block mb-1">
+                                                <span
+                                                    className={`text-[9px] font-black uppercase tracking-widest block mb-1 ${
+                                                        active ? 'text-[#9EC0F0]' : 'text-[#2B5CA8]'
+                                                    }`}
+                                                >
                                                     {theme.tag}
                                                 </span>
-                                                <span className="text-xs font-black text-white block">
+                                                <span
+                                                    className={`text-xs font-black block ${
+                                                        active ? 'text-[#FFFDFB]' : 'text-[#462E25]'
+                                                    }`}
+                                                >
                                                     {theme.label}
                                                 </span>
                                             </button>
@@ -402,7 +531,7 @@ const CustomArtRequest = () => {
 
                             {/* 2. INTERACTIVE SHAPE SELECTOR */}
                             <div className="space-y-3">
-                                <label className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.25em] block">
+                                <label className="text-[10px] font-black text-[#2B5CA8] uppercase tracking-[0.25em] block">
                                     02. Choose Mold Shape
                                 </label>
                                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -415,10 +544,10 @@ const CustomArtRequest = () => {
                                                 onClick={() =>
                                                     setFormData((prev) => ({ ...prev, shape: shape.value }))
                                                 }
-                                                className={`py-3.5 px-3 rounded-xl border flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                                                className={`py-3.5 px-3 rounded-2xl border flex flex-col items-center justify-center gap-1.5 transition-all duration-200 cursor-pointer ${
                                                     active
-                                                        ? 'bg-[#D4AF37]/15 border-[#D4AF37] text-[#FCF6BA] shadow-[0_0_20px_rgba(212,175,55,0.2)]'
-                                                        : 'bg-[#050505] border-white/10 text-gray-400 hover:border-white/25 hover:text-white'
+                                                        ? 'bg-[#2B5CA8] border-[#2B5CA8] text-[#FFFDFB] shadow-[0_12px_24px_-8px_rgba(43,92,168,0.52)] -translate-y-0.5'
+                                                        : 'bg-[#F4F8FD] border-[#462E25]/12 text-[#462E25]/75 hover:border-[#2B5CA8]/45 hover:text-[#2B5CA8] hover:bg-[#E5EFFA]/65'
                                                 }`}
                                             >
                                                 <span className="text-xl leading-none">{shape.icon}</span>
@@ -435,10 +564,10 @@ const CustomArtRequest = () => {
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                                 <div className="space-y-2">
                                     <div className="flex justify-between items-center">
-                                        <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em]">
+                                        <label className="text-[10px] font-black text-[#462E25]/80 uppercase tracking-[0.2em]">
                                             03. Custom Engraving (Optional)
                                         </label>
-                                        <span className="text-[10px] text-gray-500 font-mono">
+                                        <span className="text-[10px] text-[#2B5CA8] font-bold font-mono">
                                             {formData.customText.length}/40
                                         </span>
                                     </div>
@@ -449,19 +578,19 @@ const CustomArtRequest = () => {
                                         onChange={handleChange}
                                         maxLength={40}
                                         placeholder="e.g. Rahul & Priya • 12.11.2026"
-                                        className="w-full bg-[#050505] border border-white/10 rounded-lg px-4 py-3.5 text-sm text-white placeholder-gray-600 shadow-[inset_0_2px_6px_rgba(0,0,0,0.85)] focus:border-[#D4AF37] outline-none transition-all"
+                                        className="w-full bg-[#F4F8FD] border border-[#462E25]/15 rounded-xl px-4 py-3.5 text-sm font-semibold text-[#462E25] placeholder-[#462E25]/40 shadow-[inset_0_2px_5px_rgba(27,75,156,0.06)] focus:bg-[#FFFDFB] focus:border-[#2B5CA8] focus:ring-2 focus:ring-[#356EC4]/20 outline-none transition-all"
                                     />
                                 </div>
 
                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] block">
+                                    <label className="text-[10px] font-black text-[#462E25]/80 uppercase tracking-[0.2em] block">
                                         04. Required Dimensions
                                     </label>
                                     <select
                                         name="dimensions"
                                         value={formData.dimensions}
                                         onChange={handleChange}
-                                        className="w-full bg-[#050505] border border-white/10 rounded-lg px-4 py-3.5 text-sm text-white font-bold shadow-[inset_0_2px_6px_rgba(0,0,0,0.85)] focus:border-[#D4AF37] outline-none transition-all cursor-pointer"
+                                        className="w-full bg-[#F4F8FD] border border-[#462E25]/15 rounded-xl px-4 py-3.5 text-sm text-[#462E25] font-bold shadow-[inset_0_2px_5px_rgba(27,75,156,0.06)] focus:bg-[#FFFDFB] focus:border-[#2B5CA8] focus:ring-2 focus:ring-[#356EC4]/20 outline-none transition-all cursor-pointer"
                                     >
                                         {DIMENSIONS.map((dim) => (
                                             <option key={dim.value} value={dim.value}>
@@ -474,8 +603,8 @@ const CustomArtRequest = () => {
 
                             {/* 4. SPECIAL REQUIREMENTS */}
                             <div className="space-y-2">
-                                <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] block">
-                                    05. Artist Instructions & Special Details *
+                                <label className="text-[10px] font-black text-[#462E25]/80 uppercase tracking-[0.2em] block">
+                                    05. Artist Instructions &amp; Special Details *
                                 </label>
                                 <textarea
                                     name="description"
@@ -484,13 +613,13 @@ const CustomArtRequest = () => {
                                     required
                                     rows="3"
                                     placeholder="Share flower placement, preferred color palette (gold leaf, emerald, pearl white), LED backlight request, or target event date..."
-                                    className="w-full bg-[#050505] border border-white/10 rounded-lg px-4 py-3.5 text-sm text-white placeholder-gray-600 resize-none shadow-[inset_0_2px_6px_rgba(0,0,0,0.85)] focus:border-[#D4AF37] outline-none transition-all"
+                                    className="w-full bg-[#F4F8FD] border border-[#462E25]/15 rounded-xl px-4 py-3.5 text-sm font-medium text-[#462E25] placeholder-[#462E25]/40 resize-none shadow-[inset_0_2px_5px_rgba(27,75,156,0.06)] focus:bg-[#FFFDFB] focus:border-[#2B5CA8] focus:ring-2 focus:ring-[#356EC4]/20 outline-none transition-all"
                                 />
                             </div>
 
                             {/* 5. DRAG & DROP REFERENCE IMAGE UPLOADER */}
                             <div className="space-y-2">
-                                <label className="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] block">
+                                <label className="text-[10px] font-black text-[#462E25]/80 uppercase tracking-[0.2em] block">
                                     06. Reference Photo * (Max {MAX_FILE_SIZE_MB}MB)
                                 </label>
 
@@ -502,17 +631,17 @@ const CustomArtRequest = () => {
                                         }}
                                         onDragLeave={() => setIsDragging(false)}
                                         onDrop={handleDrop}
-                                        className={`flex flex-col items-center justify-center p-8 rounded-xl border-2 border-dashed transition-all cursor-pointer ${
+                                        className={`flex flex-col items-center justify-center p-8 rounded-2xl border-2 border-dashed transition-all cursor-pointer ${
                                             isDragging
-                                                ? 'border-[#D4AF37] bg-[#D4AF37]/10'
-                                                : 'border-white/15 bg-[#050505] hover:border-[#D4AF37]/50'
+                                                ? 'border-[#2B5CA8] bg-[#DCE9FA]/75 scale-[1.01]'
+                                                : 'border-[#2B5CA8]/30 bg-[#F4F8FD] hover:border-[#2B5CA8] hover:bg-[#E5EFFA]/65'
                                         }`}
                                     >
                                         <span className="text-3xl mb-2">📸</span>
-                                        <span className="text-xs font-black uppercase tracking-widest text-white">
+                                        <span className="text-xs font-black uppercase tracking-widest text-[#462E25]">
                                             Drop photo here or click to browse
                                         </span>
-                                        <span className="text-[11px] text-gray-500 mt-1">
+                                        <span className="text-[11px] font-medium text-[#462E25]/60 mt-1">
                                             JPG, PNG or WEBP • High resolution recommended
                                         </span>
                                         <input
@@ -523,25 +652,25 @@ const CustomArtRequest = () => {
                                         />
                                     </label>
                                 ) : (
-                                    <div className="flex items-center justify-between gap-4 p-4 rounded-xl bg-[#050505] border border-[#D4AF37]/40">
+                                    <div className="flex items-center justify-between gap-4 p-4 rounded-2xl bg-[#F4F8FD] border border-[#2B5CA8]/30 shadow-sm">
                                         <div className="flex items-center gap-3 min-w-0">
                                             <img
                                                 src={previewUrl}
                                                 alt="Selected"
-                                                className="w-12 h-12 rounded-lg object-cover border border-white/10 flex-shrink-0"
+                                                className="w-12 h-12 rounded-xl object-cover border border-white shadow-sm flex-shrink-0"
                                             />
                                             <div className="min-w-0">
-                                                <p className="text-xs font-bold text-white truncate">
+                                                <p className="text-xs font-extrabold text-[#462E25] truncate">
                                                     {image.name}
                                                 </p>
-                                                <p className="text-[10px] text-[#D4AF37] font-mono mt-0.5">
+                                                <p className="text-[10px] text-[#2B5CA8] font-bold font-mono mt-0.5">
                                                     {(image.size / (1024 * 1024)).toFixed(2)} MB • Ready
                                                 </p>
                                             </div>
                                         </div>
 
                                         <div className="flex items-center gap-2 flex-shrink-0">
-                                            <label className="px-3 py-1.5 text-[10px] font-black uppercase tracking-widest bg-white/5 hover:bg-white/10 border border-white/15 text-gray-200 rounded-sm cursor-pointer">
+                                            <label className="px-3 py-1.5 text-[10px] font-black uppercase tracking-widest bg-[#FFFDFB] hover:bg-[#E5EFFA] border border-[#462E25]/15 text-[#462E25] rounded-full transition-colors cursor-pointer">
                                                 Change
                                                 <input
                                                     type="file"
@@ -552,8 +681,8 @@ const CustomArtRequest = () => {
                                             </label>
                                             <button
                                                 type="button"
-                                                onClick={handleRemoveImage}
-                                                className="px-3 py-1.5 text-[10px] font-black uppercase tracking-widest bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 rounded-sm cursor-pointer"
+                                                onClick={() => setShowRemoveConfirm(true)}
+                                                className="px-3 py-1.5 text-[10px] font-black uppercase tracking-widest bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 rounded-full transition-colors cursor-pointer"
                                             >
                                                 Remove
                                             </button>
@@ -563,25 +692,25 @@ const CustomArtRequest = () => {
                             </div>
 
                             {/* BESPOKE POLICY & PRIVACY CONSENT */}
-                            <div className="p-4 rounded-xl bg-[#D4AF37]/5 border border-[#D4AF37]/25 space-y-1.5">
-                                <p className="text-[11px] text-gray-300 leading-relaxed">
-                                    <span className="text-[#FCF6BA] font-bold">Bespoke Commission Policy:</span>{' '}
+                            <div className="p-4 sm:p-5 rounded-2xl bg-[#E5EFFA]/65 border border-[#2B5CA8]/20 space-y-1.5">
+                                <p className="text-[11px] font-medium text-[#462E25]/85 leading-relaxed">
+                                    <span className="text-[#462E25] font-extrabold">Bespoke Commission Policy:</span>{' '}
                                     Requesting a studio quote is 100% free. Once you approve the quote and
                                     complete payment, custom resin artworks are handcrafted to your
                                     specifications (7–14 business days) and are{' '}
-                                    <span className="text-white font-semibold">
+                                    <span className="text-[#462E25] font-extrabold">
                                         non-cancellable and non-refundable
                                     </span>
                                     .
                                 </p>
-                                <p className="text-[11px] text-gray-400 leading-relaxed">
+                                <p className="text-[11px] font-medium text-[#462E25]/75 leading-relaxed">
                                     By submitting your vision and reference photo, you agree to LuxeResin
                                     Art&apos;s{' '}
                                     <Link
                                         to="/refund-policy"
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                                        className="text-[#2B5CA8] font-extrabold hover:text-[#462E25] underline transition-colors"
                                     >
                                         Refund Policy
                                     </Link>
@@ -590,7 +719,7 @@ const CustomArtRequest = () => {
                                         to="/shipping-policy"
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                                        className="text-[#2B5CA8] font-extrabold hover:text-[#462E25] underline transition-colors"
                                     >
                                         Shipping Policy
                                     </Link>
@@ -599,7 +728,7 @@ const CustomArtRequest = () => {
                                         to="/terms-and-conditions"
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                                        className="text-[#2B5CA8] font-extrabold hover:text-[#462E25] underline transition-colors"
                                     >
                                         Terms &amp; Conditions
                                     </Link>
@@ -608,7 +737,7 @@ const CustomArtRequest = () => {
                                         to="/privacy-policy"
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                                        className="text-[#2B5CA8] font-extrabold hover:text-[#462E25] underline transition-colors"
                                     >
                                         Privacy Policy
                                     </Link>
@@ -620,15 +749,21 @@ const CustomArtRequest = () => {
                             <button
                                 type="submit"
                                 disabled={loading}
-                                className="w-full py-5 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black font-black uppercase tracking-[0.22em] text-xs sm:text-sm rounded-sm shadow-[0_12px_35px_rgba(212,175,55,0.35),inset_0_1px_0_rgba(255,255,255,0.65)] hover:shadow-[0_18px_45px_rgba(212,175,55,0.55)] hover:-translate-y-0.5 transition-all duration-300 disabled:opacity-50 disabled:hover:translate-y-0 cursor-pointer"
+                                className="btn-sheen relative overflow-hidden w-full py-4 sm:py-5 rounded-full bg-[#462E25] text-[#F7ECE6] font-extrabold uppercase tracking-[0.2em] text-xs sm:text-sm shadow-[0_18px_36px_-10px_rgba(16,32,68,0.55)] hover:bg-[#35221B] hover:-translate-y-0.5 transition-all duration-300 disabled:opacity-50 disabled:hover:translate-y-0 cursor-pointer"
                             >
                                 {loading ? 'Transmitting Vision to Studio...' : 'Request Free Studio Quote'}
                             </button>
 
-                            <div className="flex flex-wrap justify-center items-center gap-5 text-[10px] font-bold text-gray-500 uppercase tracking-widest pt-1">
-                                <span>✦ 100% Handmade in India</span>
-                                <span>✦ UV-Resistant Epoxy</span>
-                                <span>✦ Insured Delivery</span>
+                            <div className="flex flex-wrap justify-center items-center gap-5 text-[10px] font-extrabold text-[#462E25]/65 uppercase tracking-widest pt-1">
+                                <span>
+                                    <span className="text-[#2B5CA8]">✦</span> 100% Handmade in India
+                                </span>
+                                <span>
+                                    <span className="text-[#2B5CA8]">✦</span> UV-Resistant Epoxy
+                                </span>
+                                <span>
+                                    <span className="text-[#2B5CA8]">✦</span> Insured Delivery
+                                </span>
                             </div>
                         </form>
                     </div>
@@ -639,20 +774,20 @@ const CustomArtRequest = () => {
             {showFullPreview && previewUrl && (
                 <div
                     onClick={() => setShowFullPreview(false)}
-                    className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4"
+                    className="fixed inset-0 z-50 bg-[#0F2752]/75 backdrop-blur-md flex items-center justify-center p-4"
                 >
                     <div
                         onClick={(e) => e.stopPropagation()}
-                        className="bg-[#0a0a0a] border border-[#D4AF37]/40 rounded-2xl max-w-3xl w-full p-5 relative shadow-2xl"
+                        className="bg-[#FFFDFB] border border-white rounded-[24px] max-w-3xl w-full p-5 sm:p-6 relative shadow-[0_32px_80px_-15px_rgba(12,35,82,0.65)]"
                     >
                         <div className="flex items-center justify-between mb-4">
-                            <p className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.25em]">
+                            <p className="text-[10px] font-black text-[#2B5CA8] uppercase tracking-[0.25em]">
                                 Original Uncropped Reference Photo
                             </p>
                             <button
                                 type="button"
                                 onClick={() => setShowFullPreview(false)}
-                                className="text-gray-400 hover:text-white font-bold text-lg cursor-pointer"
+                                className="w-8 h-8 rounded-full bg-[#E5EFFA] hover:bg-[#462E25] text-[#462E25] hover:text-[#F7ECE6] font-bold text-sm flex items-center justify-center transition-colors cursor-pointer"
                             >
                                 ✕
                             </button>
@@ -660,11 +795,69 @@ const CustomArtRequest = () => {
                         <img
                             src={previewUrl}
                             alt="Original Reference"
-                            className="w-full max-h-[75vh] object-contain rounded-xl bg-[#050505]"
+                            className="w-full max-h-[75vh] object-contain rounded-2xl bg-[#E5EFFA]/60"
                         />
                     </div>
                 </div>
             )}
+
+            {/* REMOVE PHOTO CONFIRMATION MODAL */}
+{showRemoveConfirm && image && (
+    <div
+        onClick={() => setShowRemoveConfirm(false)}
+        className="fixed inset-0 z-50 bg-[#0F2752]/75 backdrop-blur-md flex items-center justify-center p-4"
+    >
+        <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-[#FFFDFB] border border-white rounded-[24px] max-w-sm w-full p-6 relative shadow-[0_32px_80px_-15px_rgba(12,35,82,0.65)] text-center"
+        >
+            <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-red-50 border border-red-200 flex items-center justify-center text-2xl">
+                🗑️
+            </div>
+
+            <p className="text-[10px] font-black text-red-600 uppercase tracking-[0.25em] mb-1">
+                Confirm Removal
+            </p>
+            <h3 className="text-lg font-black text-[#462E25]">
+                Remove Reference Photo?
+            </h3>
+            <p className="text-xs font-medium text-[#462E25]/70 mt-1.5 leading-relaxed">
+                This will clear your selected image from the live resin preview.
+            </p>
+
+            {/* Mini Selected Image Preview */}
+            <div className="mt-4 p-2.5 rounded-xl bg-[#F4F8FD] border border-[#2B5CA8]/20 flex items-center gap-3 text-left">
+                {previewUrl && (
+                    <img
+                        src={previewUrl}
+                        alt="Photo to remove"
+                        className="w-10 h-10 rounded-lg object-cover border border-white shrink-0"
+                    />
+                )}
+                <p className="text-xs font-bold text-[#462E25] truncate">
+                    {image.name}
+                </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 mt-6">
+                <button
+                    type="button"
+                    onClick={() => setShowRemoveConfirm(false)}
+                    className="py-3 px-4 rounded-full bg-[#E5EFFA] hover:bg-[#DCE9FA] text-[#462E25] text-[11px] font-extrabold uppercase tracking-[0.15em] transition-colors cursor-pointer"
+                >
+                    Cancel
+                </button>
+                <button
+                    type="button"
+                    onClick={handleRemoveImage}
+                    className="py-3 px-4 rounded-full bg-red-600 hover:bg-red-700 text-[#FFFDFB] text-[11px] font-extrabold uppercase tracking-[0.15em] shadow-md transition-colors cursor-pointer"
+                >
+                    Yes, Delete
+                </button>
+            </div>
+        </div>
+    </div>
+)}
         </div>
     );
 };
