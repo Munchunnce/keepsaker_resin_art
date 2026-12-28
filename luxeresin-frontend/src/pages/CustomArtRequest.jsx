@@ -302,10 +302,34 @@ const CustomArtRequest = () => {
                         </span>
                     </div>
 
-                    <h1 className="text-4xl sm:text-5xl lg:text-6xl font-black tracking-tight leading-[1.08] mb-4">
-                        <span className="text-3d-sky">Design Your </span>
-                        <span className="text-3d-sky-accent inline-block">Masterpiece</span>
-                    </h1>
+                    <h1
+    aria-label="Design Your Masterpiece"
+    className="text-4xl sm:text-5xl lg:text-6xl font-black tracking-tight leading-[1.12] mb-4"
+    style={{ perspective: '900px' }}
+>
+    <span
+        aria-hidden="true"
+        className="inline-flex flex-wrap justify-center gap-x-[0.28em]"
+    >
+        {[
+            { word: 'Design', cls: 'text-3d-sky', offset: 0 },
+            { word: 'Your', cls: 'text-3d-sky', offset: 7 },
+            { word: 'Masterpiece', cls: 'text-3d-sky-accent', offset: 12 },
+        ].map(({ word, cls, offset }) => (
+            <span key={word} className="inline-block whitespace-nowrap">
+                {word.split('').map((char, idx) => (
+                    <span
+                        key={`${word}-${idx}`}
+                        className={`letter-3d-pop ${cls}`}
+                        style={{ animationDelay: `${(offset + idx) * 55}ms` }}
+                    >
+                        {char}
+                    </span>
+                ))}
+            </span>
+        ))}
+    </span>
+</h1>
 
                     <p className="text-xs sm:text-sm font-bold text-[#FFFDFB] uppercase tracking-[0.18em] drop-shadow-[0_2px_12px_rgba(12,35,82,0.72)]">
                         Preserve wedding varmalas, memories &amp; luxury decor in crystal-clear museum-grade resin

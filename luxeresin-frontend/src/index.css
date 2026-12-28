@@ -5,3 +5,28 @@ body {
   overflow-x: clip;
   max-width: 100%;
 }
+
+@keyframes letterPop3D {
+                    0% {
+                        opacity: 0;
+                        transform: translate3d(0, 26px, 0) scale(0.75) rotateX(-55deg);
+                        filter: blur(6px);
+                    }
+                    65% {
+                        opacity: 1;
+                        transform: translate3d(0, -4px, 0) scale(1.06) rotateX(8deg);
+                        filter: blur(0px);
+                    }
+                    100% {
+                        opacity: 1;
+                        transform: translate3d(0, 0, 0) scale(1) rotateX(0deg);
+                        filter: blur(0px);
+                    }
+                }
+                .letter-3d-pop {
+                    display: inline-block;
+                    opacity: 0;
+                    transform-origin: bottom center;
+                    will-change: transform, opacity;
+                    animation: letterPop3D 0.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+                }
