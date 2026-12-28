@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { useNavigate } from "react-router-dom";
 import {
@@ -9,54 +9,114 @@ import {
 } from "../features/cart/cartSlice";
 import toast from "react-hot-toast";
 
-const getAddonName = (addon) =>
-  typeof addon === "string" ? addon : addon?.addonName || "";
+const FREE_SHIPPING_THRESHOLD = 5000;
+const STANDARD_SHIPPING_FEE = 250;
+const MAX_COUPON_LENGTH = 32;
 
-// Single Product ke exact formula se synced unit + line price calculator
+// SCULPTED 3D CLOUD PUFF CLUSTER (Unified LuxeResin Sky Theme)
+const CloudCluster = ({ className = "", scale = 1 }) => (
+  <div
+    className={`relative pointer-events-none ${className}`}
+    style={{ transform: `scale(${scale})` }}
+  >
+    <div className="w-64 h-16 rounded-full bg-white/35 blur-[18px]" />
+    <div className="absolute -top-7 left-10 w-36 h-20 rounded-full bg-white/45 blur-[16px]" />
+    <div className="absolute -top-10 left-24 w-32 h-24 rounded-full bg-[#FFFDFB]/48 blur-[18px]" />
+    <div className="absolute -top-4 right-8 w-28 h-16 rounded-full bg-[#E8F2FF]/38 blur-[16px]" />
+    <div className="absolute top-5 left-6 w-52 h-10 rounded-full bg-[#1C468C]/25 blur-[18px]" />
+  </div>
+);
+
+const toSafePositiveNumber = (val) => {
+  const num = Number(val);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+};
+
+const formatInr = (val) => {
+  const num = Number(val);
+  const safe = Number.isFinite(num) ? Math.max(0, num) : 0;
+  return safe.toLocaleString("en-IN");
+};
+
+// Defense-in-depth image URL guard (blocks javascript: / untrusted schemes)
+const isSafeImageUrl = (url) => {
+  if (typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/")) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+};
+
+const getAddonName = (addon) =>
+  typeof addon === "string" ? addon.trim() : String(addon?.addonName || "").trim();
+
+// Single Product ke exact formula se synced unit + line price calculator (Crash-Proof)
 const getItemPricing = (item) => {
   const product = item?.product;
-  if (!product) {
+  const rawQty = Number(item?.quantity);
+  const quantity = Number.isFinite(rawQty) && rawQty >= 1 ? Math.floor(rawQty) : 1;
+
+  if (!product || typeof product !== "object") {
     return {
       unitPrice: 0,
       originalUnitPrice: 0,
       lineTotal: 0,
+      originalLineTotal: 0,
+      quantity,
       hasDiscount: false,
     };
   }
 
-  const basePrice = Number(product.basePrice) || 0;
-  const discountPrice = Number(product.discountPrice) || 0;
+  const basePrice = toSafePositiveNumber(product.basePrice);
+  const discountPrice = toSafePositiveNumber(product.discountPrice);
   const hasDiscount = discountPrice > 0 && discountPrice < basePrice;
   const effectiveBase = hasDiscount ? discountPrice : basePrice;
 
-  const matchedSize = product.sizes?.find(
-    (s) => s.sizeLabel === item.selectedSize
-  );
-  const sizeExtra = Number(matchedSize?.priceModifier) || 0;
+  const sizesList = Array.isArray(product.sizes) ? product.sizes : [];
+  const matchedSize = sizesList.find((s) => s?.sizeLabel === item?.selectedSize);
+  const sizeExtra = toSafePositiveNumber(matchedSize?.priceModifier);
 
-  const addonsExtra = (item.selectedAddons || []).reduce((sum, addonEntry) => {
-    if (typeof addonEntry === "object" && addonEntry?.extraPrice != null) {
-      return sum + (Number(addonEntry.extraPrice) || 0);
+  const selectedAddonsList = Array.isArray(item?.selectedAddons)
+    ? item.selectedAddons
+    : [];
+  const productAddonsList = Array.isArray(product.addons) ? product.addons : [];
+
+  const addonsExtra = selectedAddonsList.reduce((sum, addonEntry) => {
+    if (
+      addonEntry &&
+      typeof addonEntry === "object" &&
+      addonEntry.extraPrice != null
+    ) {
+      return sum + toSafePositiveNumber(addonEntry.extraPrice);
     }
     const name = getAddonName(addonEntry);
-    const matchedAddon = product.addons?.find((a) => a.addonName === name);
-    return sum + (Number(matchedAddon?.extraPrice) || 0);
+    if (!name) return sum;
+    const matchedAddon = productAddonsList.find((a) => a?.addonName === name);
+    return sum + toSafePositiveNumber(matchedAddon?.extraPrice);
   }, 0);
 
   const unitPrice = effectiveBase + sizeExtra + addonsExtra;
   const originalUnitPrice = basePrice + sizeExtra + addonsExtra;
-  const quantity = Math.max(1, Number(item.quantity) || 1);
 
   return {
     unitPrice,
     originalUnitPrice,
     lineTotal: unitPrice * quantity,
+    originalLineTotal: originalUnitPrice * quantity,
+    quantity,
     hasDiscount,
   };
 };
 
 const getErrorMessage = (err, fallback) =>
-  typeof err === "string" ? err : err?.message || fallback;
+  typeof err === "string"
+    ? err
+    : err?.response?.data?.message || err?.message || fallback;
 
 const Cart = () => {
   const dispatch = useDispatch();
@@ -66,181 +126,490 @@ const Cart = () => {
   const [busyItemId, setBusyItemId] = useState(null);
   const [applyingCoupon, setApplyingCoupon] = useState(false);
 
+  const busyLockRef = useRef(false);
+  const couponLockRef = useRef(false);
+  const isMountedRef = useRef(true);
+
   const { cart, loading, appliedCoupon, discountAmount } = useSelector(
-    (state) => state.cart
+    (state) => state.cart || {}
   );
 
   useEffect(() => {
+    isMountedRef.current = true;
     dispatch(fetchCart());
+    return () => {
+      isMountedRef.current = false;
+    };
   }, [dispatch]);
 
-  const items = cart?.items || [];
+  const items = Array.isArray(cart?.items) ? cart.items : [];
 
   // Orphaned (deleted) ya out-of-stock artifacts check
   const hasUnavailableItems = items.some(
-    (item) => !item.product || item.product.inStock === false
+    (item) => !item?.product || item.product.inStock === false
   );
 
-  // Accurate subtotal (Discount + Size Modifier + Addons × Qty)
-  const subtotal = items.reduce(
-    (acc, item) => acc + getItemPricing(item).lineTotal,
-    0
+  // Accurate subtotal & original MRP total (Discount + Size Modifier + Addons x Qty)
+  const { subtotal, originalSubtotal, totalPieces } = items.reduce(
+    (acc, item) => {
+      const pricing = getItemPricing(item);
+      acc.subtotal += pricing.lineTotal;
+      acc.originalSubtotal += pricing.originalLineTotal;
+      acc.totalPieces += pricing.quantity;
+      return acc;
+    },
+    { subtotal: 0, originalSubtotal: 0, totalPieces: 0 }
   );
 
-  // Safe discount clamp (kabhi negative subtotal nahi hoga)
-  const safeDiscount = Math.min(Number(discountAmount) || 0, subtotal);
+  // Safe discount clamp (kabhi negative subtotal ya NaN nahi hoga)
+  const rawDiscount = toSafePositiveNumber(discountAmount);
+  const safeDiscount = Math.min(rawDiscount, subtotal);
   const finalSubtotal = Math.max(0, subtotal - safeDiscount);
-  const shipping = finalSubtotal >= 5000 || finalSubtotal === 0 ? 0 : 250;
+  const shipping =
+    finalSubtotal >= FREE_SHIPPING_THRESHOLD || finalSubtotal === 0
+      ? 0
+      : STANDARD_SHIPPING_FEE;
   const total = finalSubtotal + shipping;
-  const freeShippingRemaining = Math.max(0, 5000 - finalSubtotal);
+  const freeShippingRemaining = Math.max(
+    0,
+    FREE_SHIPPING_THRESHOLD - finalSubtotal
+  );
+  const shippingProgressPct = Math.min(
+    100,
+    Math.round((finalSubtotal / FREE_SHIPPING_THRESHOLD) * 100)
+  );
+  const productSavings = Math.max(0, originalSubtotal - subtotal);
+  const totalSavings = productSavings + safeDiscount;
+
+  const handleCouponInput = (e) => {
+    const sanitized = e.target.value
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, "")
+      .slice(0, MAX_COUPON_LENGTH);
+    setCouponCode(sanitized);
+  };
 
   const handleApplyCoupon = async (e) => {
     e.preventDefault();
+    if (couponLockRef.current || applyingCoupon) return;
+
     const cleanedCode = couponCode.trim().toUpperCase();
     if (!cleanedCode) return;
 
+    couponLockRef.current = true;
+    setApplyingCoupon(true);
+
     try {
-      setApplyingCoupon(true);
       await dispatch(applyCouponCode(cleanedCode)).unwrap();
-      toast.success("Golden key (Coupon) applied successfully! 🎉");
-      setCouponCode("");
+      toast.success("Access code (Coupon) applied successfully! 🎉");
+      if (isMountedRef.current) setCouponCode("");
     } catch (err) {
       toast.error(getErrorMessage(err, "Invalid or expired access code."));
     } finally {
-      setApplyingCoupon(false);
+      if (isMountedRef.current) setApplyingCoupon(false);
+      couponLockRef.current = false;
     }
   };
 
   const handleQtyChange = async (itemId, action) => {
-    if (busyItemId === itemId) return;
+    if (!itemId || busyLockRef.current || busyItemId === itemId) return;
+    if (action !== "increase" && action !== "decrease") return;
+
+    busyLockRef.current = true;
+    setBusyItemId(itemId);
+
     try {
-      setBusyItemId(itemId);
       await dispatch(updateCartItemQty({ itemId, action })).unwrap();
     } catch (err) {
       toast.error(getErrorMessage(err, "Failed to update quantity."));
     } finally {
-      setBusyItemId(null);
+      if (isMountedRef.current) setBusyItemId(null);
+      busyLockRef.current = false;
     }
   };
 
   const handleRemove = async (itemId) => {
-    if (busyItemId === itemId) return;
+    if (!itemId || busyLockRef.current || busyItemId === itemId) return;
+
+    busyLockRef.current = true;
+    setBusyItemId(itemId);
+
     try {
-      setBusyItemId(itemId);
       await dispatch(removeCartItem(itemId)).unwrap();
       toast.success("Artifact removed from the vault.");
     } catch (err) {
       toast.error(getErrorMessage(err, "Failed to remove artifact."));
     } finally {
-      setBusyItemId(null);
+      if (isMountedRef.current) setBusyItemId(null);
+      busyLockRef.current = false;
     }
   };
 
+  const renderSharedStyles = () => (
+    <style>{`
+      @keyframes cloudGlideLeft {
+        0% { transform: translate3d(0%, 0, 0); }
+        100% { transform: translate3d(-50%, 0, 0); }
+      }
+      @keyframes cloudGlideRight {
+        0% { transform: translate3d(-50%, 0, 0); }
+        100% { transform: translate3d(0%, 0, 0); }
+      }
+      @keyframes sheenSweep {
+        0% { transform: translateX(-140%) skewX(-20deg); }
+        100% { transform: translateX(240%) skewX(-20deg); }
+      }
+      @keyframes letterPop3D {
+        0% {
+          opacity: 0;
+          transform: translate3d(0, 26px, 0) scale(0.75) rotateX(-55deg);
+          filter: blur(6px);
+        }
+        65% {
+          opacity: 1;
+          transform: translate3d(0, -4px, 0) scale(1.06) rotateX(8deg);
+          filter: blur(0px);
+        }
+        100% {
+          opacity: 1;
+          transform: translate3d(0, 0, 0) scale(1) rotateX(0deg);
+          filter: blur(0px);
+        }
+      }
+
+      .animate-cloud-band-slow { animation: cloudGlideLeft 52s linear infinite; }
+      .animate-cloud-band-mid { animation: cloudGlideRight 38s linear infinite; }
+      .animate-cloud-band-fast { animation: cloudGlideLeft 28s linear infinite; }
+
+      .text-3d-sky {
+        color: #FFFDFB;
+        text-shadow:
+          0 1px 0 #DCE9FA,
+          0 2px 0 #A8C6F0,
+          0 3px 0 #6D9BDF,
+          0 4px 0 #3767B4,
+          0 5px 0 #214789,
+          0 14px 28px rgba(10, 29, 68, 0.62);
+      }
+      .text-3d-sky-accent {
+        color: #F7ECE6;
+        text-shadow:
+          0 1px 0 #E7D2C6,
+          0 2px 0 #C59F8B,
+          0 3px 0 #8F644F,
+          0 4px 0 #5C3D30,
+          0 12px 24px rgba(24, 18, 36, 0.58);
+      }
+
+      .letter-3d-pop {
+        display: inline-block;
+        opacity: 0;
+        transform-origin: bottom center;
+        will-change: transform, opacity;
+        animation: letterPop3D 0.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      }
+
+      .btn-sheen::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        width: 45%;
+        background: linear-gradient(90deg, transparent, rgba(255,255,255,0.38), transparent);
+        transform: translateX(-140%) skewX(-20deg);
+      }
+      .btn-sheen:hover::after {
+        animation: sheenSweep 0.85s ease-out;
+      }
+    `}</style>
+  );
+
+  const renderSkyBackdrop = () => (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-gradient-to-b from-[#1B4B9C] via-[#346DC3] via-50% to-[#508AD9]"
+    >
+      <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-[780px] h-[340px] rounded-full bg-[#B9D8FF]/28 blur-[120px]" />
+
+      <div className="absolute inset-x-0 top-[2%] h-52 flex w-[200%] will-change-transform animate-cloud-band-slow">
+        {[0, 1].map((panel) => (
+          <div key={panel} className="relative w-1/2 h-full shrink-0">
+            <CloudCluster className="absolute top-6 left-[5%]" scale={1.15} />
+            <CloudCluster className="absolute top-20 left-[38%]" scale={0.85} />
+            <CloudCluster className="absolute top-6 left-[72%]" scale={1.1} />
+          </div>
+        ))}
+      </div>
+
+      <div className="absolute inset-x-0 top-[30%] h-52 flex w-[200%] will-change-transform animate-cloud-band-mid">
+        {[0, 1].map((panel) => (
+          <div key={panel} className="relative w-1/2 h-full shrink-0">
+            <CloudCluster className="absolute top-12 left-[14%]" scale={1.2} />
+            <CloudCluster className="absolute top-4 left-[54%]" scale={0.95} />
+            <CloudCluster className="absolute top-16 left-[84%]" scale={1.05} />
+          </div>
+        ))}
+      </div>
+
+      <div className="absolute inset-x-0 top-[62%] h-56 flex w-[200%] will-change-transform animate-cloud-band-fast">
+        {[0, 1].map((panel) => (
+          <div key={panel} className="relative w-1/2 h-full shrink-0">
+            <CloudCluster className="absolute top-10 left-[8%]" scale={1.2} />
+            <CloudCluster className="absolute top-22 left-[46%]" scale={0.95} />
+            <CloudCluster className="absolute top-8 left-[78%]" scale={1.15} />
+          </div>
+        ))}
+      </div>
+
+      <div className="absolute inset-x-0 bottom-[2%] h-48 flex w-[200%] will-change-transform animate-cloud-band-slow">
+        {[0, 1].map((panel) => (
+          <div key={panel} className="relative w-1/2 h-full shrink-0">
+            <CloudCluster className="absolute top-10 left-[6%]" scale={1.25} />
+            <CloudCluster className="absolute top-6 left-[44%]" scale={1.05} />
+            <CloudCluster className="absolute top-14 left-[76%]" scale={1.2} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+
+  // INITIAL LOADING STATE
   if (loading && !cart) {
     return (
-      <div className="min-h-screen bg-[#050505] flex justify-center items-center text-[#D4AF37] font-black uppercase tracking-widest text-sm animate-pulse">
-        Unlocking Your Vault...
+      <div className="relative min-h-screen bg-[#2C64BC] flex justify-center items-center px-4 overflow-x-clip">
+        {renderSharedStyles()}
+        {renderSkyBackdrop()}
+        <div className="relative z-10 bg-[#FFFDFB]/94 backdrop-blur-xl border border-white rounded-[28px] px-8 py-7 shadow-[0_28px_60px_-15px_rgba(12,35,82,0.5)] flex flex-col items-center gap-4 text-center">
+          <div className="w-11 h-11 rounded-full border-4 border-[#DCE9FA] border-t-[#1B4B9C] animate-spin" />
+          <p className="font-black text-[#462E25] uppercase tracking-[0.24em] text-xs">
+            Unlocking Your Vault...
+          </p>
+        </div>
       </div>
     );
   }
 
+  // EMPTY VAULT STATE
   if (items.length === 0) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#050505] px-4">
-        <div className="w-24 h-24 bg-[#0a0a0a] border border-white/10 rounded-full flex items-center justify-center mb-6 shadow-[0_0_30px_rgba(212,175,55,0.1)]">
-          <span className="text-4xl">💎</span>
+      <div className="relative min-h-screen bg-[#2C64BC] flex flex-col items-center justify-center px-4 py-20 overflow-x-clip">
+        {renderSharedStyles()}
+        {renderSkyBackdrop()}
+
+        <div className="relative z-10 max-w-md w-full bg-[#FFFDFB]/94 backdrop-blur-xl border border-white rounded-[30px] p-8 sm:p-10 text-center shadow-[0_32px_70px_-18px_rgba(12,35,82,0.55)] overflow-hidden">
+          <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-[#1B4B9C] via-[#508AD9] to-[#462E25]" />
+
+          <div className="w-24 h-24 mx-auto bg-[#E5EFFA] border-2 border-white rounded-full flex items-center justify-center mb-6 shadow-[0_14px_30px_-10px_rgba(27,75,156,0.35)]">
+            <span className="text-4xl">💎</span>
+          </div>
+
+          <p className="text-[10px] font-black uppercase tracking-[0.28em] text-[#2B5CA8] mb-2">
+            LuxeResin Collector Vault
+          </p>
+          <h2 className="text-3xl font-black text-[#462E25] mb-2 tracking-tight">
+            Your Vault is Empty
+          </h2>
+          <p className="text-sm text-[#462E25]/70 mb-8 font-medium leading-relaxed">
+            Discover our hand-poured resin clocks and sacred frames, or
+            commission a custom heirloom crafted just for you.
+          </p>
+
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate("/products")}
+              className="btn-sheen relative overflow-hidden w-full sm:w-auto px-7 py-3.5 bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-xs font-extrabold uppercase tracking-[0.18em] rounded-full hover:-translate-y-0.5 transition-all shadow-[0_16px_32px_-10px_rgba(16,32,68,0.55)] cursor-pointer"
+            >
+              Explore Collection
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate("/custom-art")}
+              className="w-full sm:w-auto px-6 py-3.5 bg-[#E5EFFA] hover:bg-[#DCE9FA] border border-[#2B5CA8]/25 text-[#1B4B9C] text-xs font-extrabold uppercase tracking-[0.16em] rounded-full hover:-translate-y-0.5 transition-all cursor-pointer"
+            >
+              ✦ Custom Art
+            </button>
+          </div>
         </div>
-        <h2 className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] mb-2 tracking-tight">
-          Your Vault is Empty
-        </h2>
-        <p className="text-gray-400 mb-8 font-medium text-center">
-          Discover our masterpiece collection and secure your art.
-        </p>
-        <button
-          onClick={() => navigate("/products")}
-          className="px-8 py-3.5 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-xs font-black uppercase tracking-widest rounded-sm hover:scale-105 transition-transform duration-300 shadow-[0_0_20px_rgba(212,175,55,0.3)] cursor-pointer"
-        >
-          Explore Collection
-        </button>
       </div>
     );
   }
 
   return (
-    <div className="bg-[#050505] min-h-screen py-12 md:py-20 text-gray-300">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+    <div className="relative min-h-screen bg-[#2C64BC] py-12 md:py-20 text-[#462E25] overflow-x-clip selection:bg-[#FFFDFB]/35 selection:text-[#1B4B9C]">
+      {renderSharedStyles()}
+      {renderSkyBackdrop()}
+
+      <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         {/* HEADER */}
-        <div className="mb-10 border-b border-white/10 pb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div>
-            <p className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.4em] mb-2">
-              Secure Checkout
-            </p>
-            <h1 className="text-4xl font-black text-white tracking-tight">
-              Your Selected Artifacts
+        <div className="mb-10 border-b border-white/25 pb-7 flex flex-col md:flex-row md:items-end justify-between gap-5">
+          <div className="space-y-3">
+            <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#FFFDFB]/92 border border-white backdrop-blur-xl shadow-[0_12px_28px_-10px_rgba(16,42,92,0.45)]">
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#356EC4] opacity-75" />
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#356EC4]" />
+              </span>
+              <span className="text-[10px] sm:text-[11px] font-extrabold text-[#462E25] uppercase tracking-[0.24em]">
+                Secure Vault Checkout
+              </span>
+            </div>
+
+            <h1
+              aria-label="Your Selected Artifacts"
+              className="text-4xl sm:text-5xl font-black tracking-tight leading-[1.1]"
+              style={{ perspective: "900px" }}
+            >
+              <span aria-hidden="true" className="inline-flex flex-wrap gap-x-[0.26em]">
+                {[
+                  { word: "Your", cls: "text-3d-sky", offset: 0 },
+                  { word: "Selected", cls: "text-3d-sky", offset: 5 },
+                  { word: "Artifacts", cls: "text-3d-sky-accent", offset: 14 },
+                ].map(({ word, cls, offset }) => (
+                  <span key={word} className="inline-block whitespace-nowrap">
+                    {word.split("").map((char, idx) => (
+                      <span
+                        key={`${word}-${idx}`}
+                        className={`letter-3d-pop ${cls}`}
+                        style={{ animationDelay: `${(offset + idx) * 48}ms` }}
+                      >
+                        {char}
+                      </span>
+                    ))}
+                  </span>
+                ))}
+              </span>
             </h1>
           </div>
-          <span className="text-xs font-black uppercase tracking-widest text-gray-500">
-            {items.length} {items.length === 1 ? "Artifact" : "Artifacts"} in Vault
-          </span>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="px-4 py-2 rounded-full bg-[#FFFDFB]/92 backdrop-blur-xl border border-white text-xs font-black uppercase tracking-[0.16em] text-[#462E25] shadow-sm">
+              {items.length} {items.length === 1 ? "Artifact" : "Artifacts"} •{" "}
+              {totalPieces} {totalPieces === 1 ? "Piece" : "Pieces"}
+            </span>
+            <button
+              type="button"
+              onClick={() => navigate("/products")}
+              className="px-4 py-2 rounded-full bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-[11px] font-extrabold uppercase tracking-[0.16em] shadow-md transition-all cursor-pointer"
+            >
+              + Add More
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-col lg:flex-row gap-12">
+        {/* COMPLIMENTARY SHIPPING PROGRESS BAR */}
+        <div className="mb-8 bg-[#FFFDFB]/94 backdrop-blur-xl border border-white rounded-2xl p-4 sm:px-6 shadow-[0_18px_40px_-14px_rgba(16,42,92,0.45)]">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
+            {freeShippingRemaining === 0 ? (
+              <p className="text-xs sm:text-sm font-black text-emerald-700 flex items-center gap-2">
+                <span>✨</span> Complimentary Insured Pan-India Shipping Unlocked!
+              </p>
+            ) : (
+              <p className="text-xs sm:text-sm font-bold text-[#462E25]">
+                Add{" "}
+                <span className="font-black text-[#1B4B9C]">
+                  ₹{formatInr(freeShippingRemaining)}
+                </span>{" "}
+                more to unlock{" "}
+                <span className="font-black text-emerald-700">
+                  Complimentary Insured Shipping
+                </span>
+              </p>
+            )}
+            <span className="text-[11px] font-black uppercase tracking-widest text-[#2B5CA8] font-mono">
+              {shippingProgressPct}%
+            </span>
+          </div>
+          <div className="w-full h-2 rounded-full bg-[#E5EFFA] overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-700 ease-out ${
+                freeShippingRemaining === 0
+                  ? "bg-gradient-to-r from-emerald-500 to-teal-500"
+                  : "bg-gradient-to-r from-[#1B4B9C] via-[#356EC4] to-[#462E25]"
+              }`}
+              style={{ width: `${shippingProgressPct}%` }}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
           {/* LEFT: CART ITEMS */}
-          <div className="lg:w-2/3 space-y-6">
-            {items.map((item) => {
-              const product = item.product;
+          <div className="lg:col-span-8 space-y-5">
+            {items.map((item, idx) => {
+              const product = item?.product;
               const isUnavailable = !product || product.inStock === false;
-              const isBusy = busyItemId === item._id;
-              const { unitPrice, originalUnitPrice, lineTotal, hasDiscount } =
-                getItemPricing(item);
-              const addonLabels = (item.selectedAddons || [])
+              const isBusy = busyItemId === item?._id;
+              const {
+                unitPrice,
+                originalUnitPrice,
+                lineTotal,
+                originalLineTotal,
+                quantity,
+                hasDiscount,
+              } = getItemPricing(item);
+              const addonLabels = (
+                Array.isArray(item?.selectedAddons) ? item.selectedAddons : []
+              )
                 .map(getAddonName)
                 .filter(Boolean);
 
+              const rawImage = product?.images?.[0];
+              const safeImg = isSafeImageUrl(rawImage) ? rawImage : null;
+              const hasValidSlug =
+                typeof product?.slug === "string" &&
+                product.slug.trim().length > 0;
+
               const handleNavigateProduct = () => {
-                if (product?.slug) {
-                  navigate(`/product/${product.slug}`);
+                if (hasValidSlug) {
+                  navigate(`/product/${encodeURIComponent(product.slug.trim())}`);
                 }
               };
 
               return (
                 <div
-                  key={item._id}
-                  className={`bg-[#0a0a0a] p-6 rounded-2xl border flex flex-col sm:flex-row gap-6 transition-all duration-300 group ${
+                  key={item?._id || `cart-item-${idx}`}
+                  className={`relative overflow-hidden bg-[#FFFDFB]/94 backdrop-blur-xl p-5 sm:p-6 rounded-[26px] border flex flex-col sm:flex-row gap-5 sm:gap-6 transition-all duration-300 group shadow-[0_24px_54px_-18px_rgba(12,35,82,0.48)] ${
                     isUnavailable
-                      ? "border-red-500/30 opacity-80"
-                      : "border-white/5 hover:border-[#D4AF37]/40 hover:shadow-[0_0_30px_rgba(212,175,55,0.1)]"
+                      ? "border-red-300 bg-red-50/90"
+                      : "border-white hover:-translate-y-0.5 hover:shadow-[0_30px_64px_-18px_rgba(12,35,82,0.58)]"
                   }`}
                 >
-                  {/* Image */}
                   <div
-                    className={`w-full sm:w-32 h-32 bg-[#121212] rounded-xl overflow-hidden flex-shrink-0 relative ${
-                      product?.slug ? "cursor-pointer" : "cursor-default"
+                    className={`absolute top-0 inset-x-0 h-1 ${
+                      isUnavailable
+                        ? "bg-red-500"
+                        : "bg-gradient-to-r from-[#1B4B9C] via-[#508AD9] to-[#462E25]"
+                    }`}
+                  />
+
+                  {/* Product Image */}
+                  <div
+                    className={`w-full sm:w-36 h-44 sm:h-36 bg-[#E5EFFA] rounded-2xl overflow-hidden flex-shrink-0 relative border border-white shadow-sm ${
+                      hasValidSlug ? "cursor-pointer" : "cursor-default"
                     }`}
                     onClick={handleNavigateProduct}
                   >
-                    {product?.images?.[0] ? (
+                    {safeImg ? (
                       <img
-                        src={product.images[0]}
-                        alt={product.name}
-                        className="w-full h-full object-cover opacity-80 group-hover:opacity-100 group-hover:scale-110 transition-all duration-500"
+                        src={safeImg}
+                        alt={product?.name || "Resin Artifact"}
+                        loading="lazy"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center text-xs text-gray-600 font-bold uppercase">
+                      <div className="w-full h-full flex items-center justify-center text-xs text-[#462E25]/50 font-black uppercase tracking-widest">
                         Removed
                       </div>
                     )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#0a0a0a] via-transparent to-transparent opacity-60"></div>
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#462E25]/25 via-transparent to-transparent" />
                   </div>
 
-                  {/* Details */}
-                  <div className="flex-1 flex flex-col justify-between">
-                    <div className="flex justify-between items-start gap-4">
-                      <div>
+                  {/* Product Details */}
+                  <div className="flex-1 flex flex-col justify-between min-w-0">
+                    <div className="flex flex-col sm:flex-row justify-between items-start gap-3">
+                      <div className="min-w-0">
                         <h3
-                          className={`text-lg font-bold text-white transition-colors ${
-                            product?.slug
-                              ? "cursor-pointer hover:text-[#D4AF37]"
+                          className={`text-lg sm:text-xl font-black text-[#462E25] leading-snug transition-colors ${
+                            hasValidSlug
+                              ? "cursor-pointer hover:text-[#2B5CA8]"
                               : ""
                           }`}
                           onClick={handleNavigateProduct}
@@ -249,72 +618,72 @@ const Cart = () => {
                         </h3>
 
                         {isUnavailable && (
-                          <span className="inline-block mt-1 px-2 py-0.5 text-[10px] font-black uppercase tracking-widest bg-red-500/15 text-red-400 border border-red-500/30 rounded-sm">
+                          <span className="inline-block mt-1.5 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest bg-red-100 text-red-700 border border-red-200 rounded-full">
                             {!product ? "Removed from Catalog" : "Sold Out"}
                           </span>
                         )}
 
-                        <div className="text-xs text-gray-400 mt-2 space-y-1.5 font-medium">
-                          <p>
-                            <span className="text-gray-500 font-bold uppercase tracking-widest text-[9px] mr-1">
+                        <div className="flex flex-wrap items-center gap-2 mt-3">
+                          <span className="px-3 py-1 rounded-full bg-[#F4F8FD] border border-[#2B5CA8]/15 text-[10px] font-extrabold text-[#462E25]">
+                            <span className="text-[#2B5CA8] uppercase tracking-wider mr-1">
                               Size:
-                            </span>{" "}
-                            {item.selectedSize || "Standard"}
-                          </p>
-                          <p>
-                            <span className="text-gray-500 font-bold uppercase tracking-widest text-[9px] mr-1">
+                            </span>
+                            {item?.selectedSize || "Standard"}
+                          </span>
+                          <span className="px-3 py-1 rounded-full bg-[#F4F8FD] border border-[#2B5CA8]/15 text-[10px] font-extrabold text-[#462E25]">
+                            <span className="text-[#2B5CA8] uppercase tracking-wider mr-1">
                               Color:
-                            </span>{" "}
-                            {item.selectedColor || "Default"}
-                          </p>
-                          {addonLabels.length > 0 && (
-                            <p>
-                              <span className="text-gray-500 font-bold uppercase tracking-widest text-[9px] mr-1">
-                                Add-ons:
-                              </span>{" "}
-                              {addonLabels.join(", ")}
-                            </p>
-                          )}
+                            </span>
+                            {item?.selectedColor || "Default"}
+                          </span>
                         </div>
+
+                        {addonLabels.length > 0 && (
+                          <p className="text-[11px] font-bold text-[#2B5CA8] mt-2.5">
+                            ✦ Add-ons: {addonLabels.join(", ")}
+                          </p>
+                        )}
                       </div>
 
                       {/* Price Display (Line Total + Unit Breakdown) */}
-                      <div className="text-right flex-shrink-0">
-                        <p className="text-xl font-black text-[#D4AF37]">
-                          ₹{lineTotal.toLocaleString("en-IN")}
+                      <div className="text-left sm:text-right flex-shrink-0 pt-1 sm:pt-0">
+                        <p className="text-xl sm:text-2xl font-black text-[#462E25]">
+                          ₹{formatInr(lineTotal)}
                         </p>
                         {hasDiscount && (
-                          <p className="text-xs text-gray-500 line-through">
-                            ₹{(originalUnitPrice * item.quantity).toLocaleString("en-IN")}
+                          <p className="text-xs font-bold text-[#462E25]/45 line-through">
+                            ₹{formatInr(originalLineTotal)}
                           </p>
                         )}
-                        {item.quantity > 1 && (
-                          <p className="text-[10px] text-gray-500 font-bold mt-1">
-                            ₹{unitPrice.toLocaleString("en-IN")} each
+                        {quantity > 1 && (
+                          <p className="text-[10px] text-[#2B5CA8] font-extrabold mt-0.5">
+                            ₹{formatInr(unitPrice)} each
                           </p>
                         )}
                       </div>
                     </div>
 
-                    {/* Actions */}
-                    <div className="flex items-center justify-between mt-6 pt-4 border-t border-white/5">
-                      <div className="flex items-center border border-white/10 rounded-sm bg-[#121212]">
+                    {/* Actions Row */}
+                    <div className="flex items-center justify-between mt-5 pt-4 border-t border-[#462E25]/10">
+                      <div className="inline-flex items-center rounded-full bg-[#F4F8FD] border border-[#2B5CA8]/20 p-1 shadow-inner">
                         <button
                           type="button"
+                          aria-label="Decrease quantity"
                           disabled={isBusy || isUnavailable}
                           onClick={() => handleQtyChange(item._id, "decrease")}
-                          className="px-3 py-1.5 text-gray-400 hover:text-[#D4AF37] font-bold focus:outline-none disabled:opacity-40 transition-colors cursor-pointer"
+                          className="w-8 h-8 rounded-full bg-[#FFFDFB] hover:bg-[#462E25] text-[#462E25] hover:text-[#F7ECE6] font-black text-sm flex items-center justify-center shadow-sm disabled:opacity-40 transition-colors cursor-pointer"
                         >
                           −
                         </button>
-                        <span className="px-4 text-xs font-black w-12 text-center text-white">
-                          {isBusy ? "..." : item.quantity}
+                        <span className="px-4 text-xs font-black min-w-[44px] text-center text-[#462E25]">
+                          {isBusy ? "..." : quantity}
                         </span>
                         <button
                           type="button"
+                          aria-label="Increase quantity"
                           disabled={isBusy || isUnavailable}
                           onClick={() => handleQtyChange(item._id, "increase")}
-                          className="px-3 py-1.5 text-gray-400 hover:text-[#D4AF37] font-bold focus:outline-none disabled:opacity-40 transition-colors cursor-pointer"
+                          className="w-8 h-8 rounded-full bg-[#FFFDFB] hover:bg-[#462E25] text-[#462E25] hover:text-[#F7ECE6] font-black text-sm flex items-center justify-center shadow-sm disabled:opacity-40 transition-colors cursor-pointer"
                         >
                           +
                         </button>
@@ -324,9 +693,9 @@ const Cart = () => {
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleRemove(item._id)}
-                        className="text-[10px] font-black uppercase tracking-widest text-gray-500 hover:text-red-500 disabled:opacity-40 transition-colors cursor-pointer"
+                        className="px-3.5 py-1.5 rounded-full bg-red-50 hover:bg-red-100 border border-red-200 text-[10px] font-black uppercase tracking-[0.16em] text-red-600 disabled:opacity-40 transition-colors cursor-pointer"
                       >
-                        Remove
+                        {isBusy ? "Updating..." : "Remove"}
                       </button>
                     </div>
                   </div>
@@ -335,98 +704,121 @@ const Cart = () => {
             })}
           </div>
 
-          {/* RIGHT: ORDER SUMMARY */}
-          <div className="lg:w-1/3">
-            <div className="bg-[#0a0a0a] p-8 rounded-2xl border border-white/10 shadow-2xl lg:sticky lg:top-24">
-              <h2 className="text-xl font-black text-white mb-6 uppercase tracking-widest border-b border-white/10 pb-4">
-                Vault Summary
-              </h2>
+          {/* RIGHT: STICKY ORDER SUMMARY */}
+          <div className="lg:col-span-4 lg:sticky lg:top-24">
+            <div className="relative overflow-hidden bg-[#FFFDFB]/95 backdrop-blur-xl p-6 sm:p-8 rounded-[28px] border border-white shadow-[0_32px_70px_-18px_rgba(12,35,82,0.55),0_12px_30px_-12px_rgba(70,46,37,0.18)]">
+              <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-[#1B4B9C] via-[#508AD9] to-[#462E25]" />
+
+              <div className="border-b border-[#462E25]/10 pb-4 mb-6">
+                <p className="text-[10px] font-black uppercase tracking-[0.24em] text-[#2B5CA8]">
+                  Order Ledger
+                </p>
+                <h2 className="text-xl font-black text-[#462E25] tracking-tight mt-0.5">
+                  Vault Summary
+                </h2>
+              </div>
 
               {/* COUPON INPUT FORM */}
-              <form
-                onSubmit={handleApplyCoupon}
-                className="mb-8 flex items-stretch bg-[#121212] border border-white/10 rounded-sm overflow-hidden focus-within:border-[#D4AF37] focus-within:ring-1 focus-within:ring-[#D4AF37] transition-all"
-              >
-                <input
-                  type="text"
-                  value={couponCode}
-                  onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-                  placeholder="ENTER ACCESS CODE..."
-                  className="flex-1 px-4 py-3 bg-transparent outline-none uppercase font-bold text-xs tracking-widest text-white w-full min-w-0 placeholder-gray-600"
-                />
-                <button
-                  type="submit"
-                  disabled={applyingCoupon || !couponCode.trim()}
-                  className="px-6 py-3 bg-[#D4AF37] text-black text-[10px] font-black uppercase tracking-widest hover:bg-[#FCF6BA] disabled:opacity-50 transition-colors flex-shrink-0 cursor-pointer"
-                >
-                  {applyingCoupon ? "..." : "Apply"}
-                </button>
+              <form onSubmit={handleApplyCoupon} className="mb-6 space-y-2">
+                <label className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-[#462E25]/70 block">
+                  Access / Promo Code
+                </label>
+                <div className="flex items-stretch bg-[#F4F8FD] border border-[#2B5CA8]/25 rounded-full overflow-hidden focus-within:bg-[#FFFDFB] focus-within:border-[#1B4B9C] focus-within:ring-2 focus-within:ring-[#356EC4]/20 transition-all p-1">
+                  <input
+                    type="text"
+                    value={couponCode}
+                    onChange={handleCouponInput}
+                    maxLength={MAX_COUPON_LENGTH}
+                    autoComplete="off"
+                    placeholder="ENTER CODE..."
+                    className="flex-1 px-3.5 py-2 bg-transparent outline-none uppercase font-extrabold text-xs tracking-widest text-[#462E25] w-full min-w-0 placeholder-[#462E25]/40"
+                  />
+                  <button
+                    type="submit"
+                    disabled={applyingCoupon || !couponCode.trim()}
+                    className="px-5 py-2 rounded-full bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-[10px] font-extrabold uppercase tracking-[0.16em] disabled:opacity-45 transition-colors flex-shrink-0 cursor-pointer"
+                  >
+                    {applyingCoupon ? "..." : "Apply"}
+                  </button>
+                </div>
               </form>
 
-              <div className="space-y-4 text-sm text-gray-400 border-b border-white/10 pb-6 mb-6 font-medium">
-                <div className="flex justify-between">
+              {/* PRICE BREAKDOWN */}
+              <div className="space-y-3.5 text-sm text-[#462E25]/80 border-b border-[#462E25]/10 pb-5 mb-5 font-semibold">
+                <div className="flex justify-between items-center">
                   <span>Subtotal</span>
-                  <span className="font-bold text-white">
-                    ₹{subtotal.toLocaleString("en-IN")}
+                  <span className="font-extrabold text-[#462E25]">
+                    ₹{formatInr(subtotal)}
                   </span>
                 </div>
 
                 {safeDiscount > 0 && (
-                  <div className="flex justify-between text-[#FCF6BA] font-bold">
-                    <span>Discount ({appliedCoupon})</span>
-                    <span>-₹{safeDiscount.toLocaleString("en-IN")}</span>
+                  <div className="flex justify-between items-center text-emerald-700 font-extrabold">
+                    <span>
+                      Coupon {appliedCoupon ? `(${appliedCoupon})` : ""}
+                    </span>
+                    <span>-₹{formatInr(safeDiscount)}</span>
                   </div>
                 )}
 
-                <div className="flex justify-between">
-                  <span>Secure Shipping</span>
-                  <span className="font-bold text-white">
+                <div className="flex justify-between items-center">
+                  <span>Insured Shipping</span>
+                  <span className="font-extrabold text-[#462E25]">
                     {shipping === 0 ? (
-                      <span className="text-[#D4AF37]">Complimentary</span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-black uppercase tracking-wider">
+                        Complimentary
+                      </span>
                     ) : (
-                      `₹${shipping.toLocaleString("en-IN")}`
+                      `₹${formatInr(shipping)}`
                     )}
                   </span>
                 </div>
+              </div>
 
-                {freeShippingRemaining > 0 && (
-                  <p className="text-[11px] text-gray-500 pt-1">
-                    Add{" "}
-                    <span className="text-[#D4AF37] font-bold">
-                      ₹{freeShippingRemaining.toLocaleString("en-IN")}
-                    </span>{" "}
-                    more for complimentary shipping.
-                  </p>
+              {/* TOTAL & SAVINGS CALLOUT */}
+              <div className="mb-6 space-y-2.5">
+                <div className="flex justify-between items-end">
+                  <div>
+                    <span className="text-xs font-black text-[#462E25]/70 uppercase tracking-[0.2em] block">
+                      Total Payable
+                    </span>
+                    <span className="text-[10px] font-semibold text-[#462E25]/55">
+                      Inclusive of studio packaging
+                    </span>
+                  </div>
+                  <span className="text-3xl font-black text-[#462E25] tracking-tight">
+                    ₹{formatInr(total)}
+                  </span>
+                </div>
+
+                {totalSavings > 0 && (
+                  <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-extrabold text-emerald-800 text-center">
+                    🎉 You are saving ₹{formatInr(totalSavings)} on this order!
+                  </div>
                 )}
               </div>
 
-              <div className="flex justify-between items-end mb-8">
-                <span className="text-sm font-bold text-gray-400 uppercase tracking-widest">
-                  Total
-                </span>
-                <span className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728]">
-                  ₹{total.toLocaleString("en-IN")}
-                </span>
-              </div>
-
               {hasUnavailableItems && (
-                <p className="text-xs text-red-400 font-bold mb-4 text-center">
-                  Checkout se pehle unavailable ya sold-out artifacts remove karein.
-                </p>
+                <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-bold text-center">
+                  Checkout se pehle unavailable ya sold-out artifacts remove
+                  karein.
+                </div>
               )}
 
               <button
+                type="button"
                 disabled={hasUnavailableItems || busyItemId !== null}
                 onClick={() => navigate("/checkout")}
-                className="w-full py-4 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-xs font-black uppercase tracking-[0.2em] rounded-sm hover:scale-[1.02] transform transition-all duration-300 disabled:opacity-40 disabled:hover:scale-100 shadow-[0_0_20px_rgba(212,175,55,0.3)] hover:shadow-[0_0_40px_rgba(212,175,55,0.6)] cursor-pointer"
+                className="btn-sheen relative overflow-hidden w-full py-4 bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-xs font-extrabold uppercase tracking-[0.2em] rounded-full hover:-translate-y-0.5 transition-all duration-300 disabled:opacity-45 disabled:hover:translate-y-0 shadow-[0_18px_36px_-10px_rgba(16,32,68,0.55)] cursor-pointer"
               >
-                Secure Checkout
+                Secure Checkout →
               </button>
 
               {/* Trust Badges */}
-              <div className="mt-6 flex justify-center items-center gap-4 text-[9px] font-bold text-gray-500 uppercase tracking-widest">
-                <span>🔒 Encrypted</span>
-                <span>✦ Authentic</span>
+              <div className="mt-5 pt-4 border-t border-[#462E25]/10 flex flex-wrap justify-center items-center gap-x-4 gap-y-1.5 text-[10px] font-extrabold text-[#462E25]/65 uppercase tracking-wider">
+                <span>🔒 256-Bit Encrypted</span>
+                <span>✦ Insured Delivery</span>
+                <span>✦ LuxeResin Pay</span>
               </div>
             </div>
           </div>
