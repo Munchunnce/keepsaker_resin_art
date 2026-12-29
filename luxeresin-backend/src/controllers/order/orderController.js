@@ -23,6 +23,17 @@ const ALLOWED_STATUS_TRANSITIONS = {
     RTO: ['RTO'],
 };
 
+// Unpaid / failed Razorpay checkout drafts ko Customer & Admin order lists se hide rakhein
+            // (COD, LUXERESIN_PAY, aur COMPLETED / REFUNDED ONLINE orders 100% visible rahenge)
+            const VISIBLE_ORDER_FILTER = {
+                $nor: [
+                    {
+                        paymentMethod: 'ONLINE',
+                        paymentStatus: { $in: ['PENDING', 'FAILED'] },
+                    },
+                ],
+            };
+
 const escapeHtml = (value = '') =>
     String(value)
         .replace(/&/g, '&amp;')
@@ -663,7 +674,7 @@ const orderController = {
                 io: req.app.get('io'),
             });
 
-            const orders = await Order.find({ user: req.user._id })
+            const orders = await Order.find({ user: req.user._id, ...VISIBLE_ORDER_FILTER })
                 .sort({ createdAt: -1 })
                 .lean()
                 .maxTimeMS(4000);
@@ -708,7 +719,7 @@ const orderController = {
 
             const escapeRegex = (val) => String(val).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-            const filter = {};
+            const filter = { ...VISIBLE_ORDER_FILTER };
             if (activeStatus !== 'ALL') {
                 filter.orderStatus = activeStatus;
             }
@@ -766,6 +777,7 @@ const orderController = {
                     .maxTimeMS(4000),
                 Order.countDocuments(filter).maxTimeMS(4000),
                 Order.aggregate([
+                    { $match: VISIBLE_ORDER_FILTER },
                     { $group: { _id: '$orderStatus', count: { $sum: 1 } } },
                 ]).catch(() => []),
             ]);
