@@ -9,6 +9,7 @@ import WalletPinModal from '../components/wallet/WalletPinModal';
 const QUICK_AMOUNTS = [500, 1000, 2500, 5000, 10000];
 const MIN_TOPUP = 100;
 const MAX_TOPUP = 100000;
+const MAX_WALLET_BALANCE = 200000; // Synced with walletController.js MAX_WALLET_BALANCE_RUPEES
 
 const CATEGORY_META = {
     TOPUP: {
@@ -62,11 +63,19 @@ const formatDateTime = (value) => {
 
 const formatRupees = (val, decimals = 0) => {
     const num = Number(val);
-    const safe = Number.isFinite(num) ? num : 0;
+    const safe = Number.isFinite(num) ? Math.max(0, num) : 0;
     return safe.toLocaleString('en-IN', {
         minimumFractionDigits: decimals,
         maximumFractionDigits: decimals
     });
+};
+
+// Whole rupees -> ₹2,500 | Paise present -> ₹3,249.50 (No silent rounding mismatch)
+const formatSmartRupees = (val) => {
+    const num = Number(val);
+    const safe = Number.isFinite(num) ? Math.max(0, num) : 0;
+    const hasPaise = Math.abs(safe % 1) > 0.0001;
+    return formatRupees(safe, hasPaise ? 2 : 0);
 };
 
 const LuxeResinPay = ({ user = null }) => {
@@ -79,6 +88,7 @@ const LuxeResinPay = ({ user = null }) => {
     const [processingTopup, setProcessingTopup] = useState(false);
     const topupLockRef = useRef(false);
     const isMountedRef = useRef(true);
+    const lastFocusSyncRef = useRef(0);
 
     // Passbook States
     const [transactions, setTransactions] = useState([]);
@@ -89,7 +99,9 @@ const LuxeResinPay = ({ user = null }) => {
 
     const filterTypeRef = useRef(filterType);
     const pageRef = useRef(page);
+    const fetchWalletRef = useRef(null);
     const fetchPassbookRef = useRef(null);
+    const passbookReqIdRef = useRef(0);
 
     // PIN Modal State
     const [pinModalOpen, setPinModalOpen] = useState(false);
@@ -102,15 +114,15 @@ const LuxeResinPay = ({ user = null }) => {
         };
     }, []);
 
-    // Manual refresh ke liye (Top-up, PIN update, aur Socket sync ke baad)
-    const fetchWallet = useCallback(async () => {
+    // Manual & background refresh (Top-up, PIN update, Socket, aur tab restore sync)
+    const fetchWallet = useCallback(async ({ silent = false } = {}) => {
         try {
             const res = await axiosInstance.get('/wallet');
             if (isMountedRef.current) {
                 setWallet(res.data?.data || null);
             }
         } catch (err) {
-            if (isMountedRef.current) {
+            if (isMountedRef.current && !silent) {
                 toast.error(err.response?.data?.message || 'Unable to load LuxeResin Pay vault.');
             }
         } finally {
@@ -118,27 +130,34 @@ const LuxeResinPay = ({ user = null }) => {
         }
     }, []);
 
-    const fetchPassbook = useCallback(async (targetPage = 1, typeFilter = filterType) => {
-        if (isMountedRef.current) setLoadingPassbook(true);
-        try {
-            const params = { page: targetPage, limit: 10 };
-            if (typeFilter === 'CREDIT' || typeFilter === 'DEBIT') {
-                params.type = typeFilter;
+    const fetchPassbook = useCallback(
+        async (targetPage = 1, typeFilter = filterType, { silent = false } = {}) => {
+            const reqId = ++passbookReqIdRef.current;
+            if (isMountedRef.current && !silent) setLoadingPassbook(true);
+
+            try {
+                const params = { page: targetPage, limit: 10 };
+                if (typeFilter === 'CREDIT' || typeFilter === 'DEBIT') {
+                    params.type = typeFilter;
+                }
+                const res = await axiosInstance.get('/wallet/passbook', { params });
+                if (isMountedRef.current && reqId === passbookReqIdRef.current) {
+                    const list = Array.isArray(res.data?.data) ? res.data.data : [];
+                    setTransactions(list);
+                    setMeta(res.data?.meta || { total: 0, totalPages: 1, currentPage: targetPage });
+                }
+            } catch {
+                if (isMountedRef.current && reqId === passbookReqIdRef.current && !silent) {
+                    toast.error('Unable to fetch passbook history.');
+                }
+            } finally {
+                if (isMountedRef.current && reqId === passbookReqIdRef.current) {
+                    setLoadingPassbook(false);
+                }
             }
-            const res = await axiosInstance.get('/wallet/passbook', { params });
-            if (isMountedRef.current) {
-                const list = Array.isArray(res.data?.data) ? res.data.data : [];
-                setTransactions(list);
-                setMeta(res.data?.meta || { total: 0, totalPages: 1, currentPage: targetPage });
-            }
-        } catch {
-            if (isMountedRef.current) {
-                toast.error('Unable to fetch passbook history.');
-            }
-        } finally {
-            if (isMountedRef.current) setLoadingPassbook(false);
-        }
-    }, [filterType]);
+        },
+        [filterType]
+    );
 
     // 1. Initial Wallet Load (ESLint safe)
     useEffect(() => {
@@ -163,9 +182,10 @@ const LuxeResinPay = ({ user = null }) => {
         };
     }, []);
 
-    // 2. Passbook Load on Page/Filter Change (ESLint safe + race-condition proof)
+    // 2. Passbook Load on Page/Filter Change (ESLint safe + monotonic race-condition guard)
     useEffect(() => {
         let isMounted = true;
+        const reqId = ++passbookReqIdRef.current;
 
         const loadPassbook = async () => {
             try {
@@ -174,15 +194,19 @@ const LuxeResinPay = ({ user = null }) => {
                     params.type = filterType;
                 }
                 const res = await axiosInstance.get('/wallet/passbook', { params });
-                if (isMounted) {
+                if (isMounted && reqId === passbookReqIdRef.current) {
                     const list = Array.isArray(res.data?.data) ? res.data.data : [];
                     setTransactions(list);
                     setMeta(res.data?.meta || { total: 0, totalPages: 1, currentPage: page });
                 }
             } catch {
-                if (isMounted) toast.error('Unable to fetch passbook history.');
+                if (isMounted && reqId === passbookReqIdRef.current) {
+                    toast.error('Unable to fetch passbook history.');
+                }
             } finally {
-                if (isMounted) setLoadingPassbook(false);
+                if (isMounted && reqId === passbookReqIdRef.current) {
+                    setLoadingPassbook(false);
+                }
             }
         };
 
@@ -192,33 +216,114 @@ const LuxeResinPay = ({ user = null }) => {
         };
     }, [page, filterType]);
 
-    // Sync refs for Socket listener
+    // Sync refs for Socket & Visibility listeners
     useEffect(() => {
         filterTypeRef.current = filterType;
         pageRef.current = page;
+        fetchWalletRef.current = fetchWallet;
         fetchPassbookRef.current = fetchPassbook;
-    }, [filterType, page, fetchPassbook]);
+    }, [filterType, page, fetchWallet, fetchPassbook]);
 
-    // 3. LIVE PRIVATE SOCKET SYNC (Sirf 1 baar connect hoga — filter tab badalne par disconnect nahi hoga)
+    // 3. LIVE PRIVATE SOCKET SYNC (Null-safe + reconnect auto-heal)
     useEffect(() => {
-        const socket = createAuthenticatedSocket();
+        let socket = null;
+        let hasConnectedOnce = false;
 
-        socket.on('wallet-balance-updated', (payload) => {
-            if (payload?.wallet) {
+        const handleWalletUpdate = (payload) => {
+            if (payload?.wallet && isMountedRef.current) {
                 setWallet((prev) => ({ ...(prev || {}), ...payload.wallet }));
                 if (pageRef.current !== 1) {
                     setLoadingPassbook(true);
                     setPage(1);
                 } else {
-                    fetchPassbookRef.current?.(1, filterTypeRef.current);
+                    fetchPassbookRef.current?.(1, filterTypeRef.current, { silent: true });
                 }
             }
-        });
+        };
+
+        const handleSocketConnect = () => {
+            if (hasConnectedOnce && !topupLockRef.current && isMountedRef.current) {
+                fetchWalletRef.current?.({ silent: true });
+                fetchPassbookRef.current?.(pageRef.current, filterTypeRef.current, { silent: true });
+            }
+            hasConnectedOnce = true;
+        };
+
+        try {
+            socket = createAuthenticatedSocket();
+            if (!socket) return undefined;
+            socket.on('wallet-balance-updated', handleWalletUpdate);
+            socket.on('connect', handleSocketConnect);
+        } catch {
+            return undefined;
+        }
 
         return () => {
-            socket.disconnect();
+            socket.off('wallet-balance-updated', handleWalletUpdate);
+            socket.off('connect', handleSocketConnect);
+            if (typeof socket.disconnect === 'function') {
+                socket.disconnect();
+            }
         };
     }, []);
+
+    // 4. Stale-Tab / Ctrl+Shift+T / bfcache Auto-Sync (Mobile background & cross-tab order sync)
+    useEffect(() => {
+        const syncVaultState = (fromBfcache = false) => {
+            if (fromBfcache) {
+                topupLockRef.current = false;
+                setProcessingTopup(false);
+            }
+            if (topupLockRef.current) return;
+
+            const now = Date.now();
+            if (!fromBfcache && now - lastFocusSyncRef.current < 3000) return;
+            lastFocusSyncRef.current = now;
+
+            fetchWalletRef.current?.({ silent: true });
+            fetchPassbookRef.current?.(pageRef.current, filterTypeRef.current, { silent: true });
+        };
+
+        const handlePageShow = (event) => {
+            if (event.persisted) {
+                syncVaultState(true);
+            }
+        };
+
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'visible') {
+                syncVaultState(false);
+            }
+        };
+
+        window.addEventListener('pageshow', handlePageShow);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => {
+            window.removeEventListener('pageshow', handlePageShow);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
+    }, []);
+
+    // Integer-paise derived balance & ₹2,00,000 cap calculations
+    const balanceRupees = Number.isFinite(Number(wallet?.balanceInRupees))
+        ? Math.max(0, Number(wallet.balanceInRupees))
+        : 0;
+    const balancePaise = Number.isSafeInteger(wallet?.balanceInPaise)
+        ? Math.max(0, wallet.balanceInPaise)
+        : Math.round(balanceRupees * 100);
+    const maxAllowedAdd = Math.max(0, Math.floor((MAX_WALLET_BALANCE * 100 - balancePaise) / 100));
+    const effectiveMaxTopup = Math.min(MAX_TOPUP, maxAllowedAdd);
+    const isVaultAtCap = Boolean(wallet) && maxAllowedAdd < MIN_TOPUP;
+
+    const parsedTopupAmount = Number(topupAmount);
+    const isValidTopupInput =
+        topupAmount !== '' &&
+        Number.isInteger(parsedTopupAmount) &&
+        parsedTopupAmount >= MIN_TOPUP &&
+        parsedTopupAmount <= MAX_TOPUP &&
+        (!wallet || parsedTopupAmount <= maxAllowedAdd);
+
+    const userData = user?.user || user?.data || user;
 
     // 3D Desktop Tilt for Virtual Vault Card
     const handleCardMouseMove = (e) => {
@@ -236,16 +341,31 @@ const LuxeResinPay = ({ user = null }) => {
     // RAZORPAY UPI / PHONEPE / GPAY / CARD TOP-UP FLOW
     const handleTopup = async (e) => {
         e.preventDefault();
-        if (topupLockRef.current || processingTopup) return;
+        if (topupLockRef.current || processingTopup || loadingWallet) return;
 
         if (wallet?.isFrozen) {
             return toast.error('Your LuxeResin Pay wallet is frozen. Please contact studio support.');
         }
 
-        const parsedAmount = Number(topupAmount);
-        if (!Number.isInteger(parsedAmount) || parsedAmount < MIN_TOPUP || parsedAmount > MAX_TOPUP) {
+        if (isVaultAtCap) {
+            return toast.error(
+                `Vault balance has reached the ₹${MAX_WALLET_BALANCE.toLocaleString('en-IN')} limit.`
+            );
+        }
+
+        if (
+            !Number.isInteger(parsedTopupAmount) ||
+            parsedTopupAmount < MIN_TOPUP ||
+            parsedTopupAmount > MAX_TOPUP
+        ) {
             return toast.error(
                 `Enter a whole number between ₹${MIN_TOPUP} and ₹${MAX_TOPUP.toLocaleString('en-IN')}.`
+            );
+        }
+
+        if (wallet && parsedTopupAmount > maxAllowedAdd) {
+            return toast.error(
+                `Vault balance cannot exceed ₹${MAX_WALLET_BALANCE.toLocaleString('en-IN')}. Maximum you can add now is ₹${maxAllowedAdd.toLocaleString('en-IN')}.`
             );
         }
 
@@ -260,7 +380,7 @@ const LuxeResinPay = ({ user = null }) => {
 
             // Step 1: Backend se signed Razorpay order create karwao
             const createRes = await axiosInstance.post('/wallet/topup/create', {
-                amountInRupees: parsedAmount
+                amountInRupees: parsedTopupAmount
             });
 
             const { razorpayOrder, keyId } = createRes.data?.data || {};
@@ -268,24 +388,35 @@ const LuxeResinPay = ({ user = null }) => {
                 throw new Error('Invalid payment order initialization.');
             }
 
+            let paymentHandled = false;
+
             // Step 2: Open Razorpay Checkout (PhonePe, GPay, Paytm UPI, Cards, Netbanking)
             const options = {
                 key: keyId,
                 amount: razorpayOrder.amount,
                 currency: razorpayOrder.currency || 'INR',
                 name: 'LuxeResin Pay Vault',
-                description: `Add ₹${parsedAmount.toLocaleString('en-IN')} to LuxeResin Pay`,
+                description: `Add ₹${parsedTopupAmount.toLocaleString('en-IN')} to LuxeResin Pay`,
                 order_id: razorpayOrder.id,
                 prefill: {
-                    name: user?.full_name || user?.name || '',
-                    email: user?.email || '',
-                    contact: user?.phone || ''
+                    name: userData?.full_name || userData?.name || '',
+                    email: userData?.email || '',
+                    contact: userData?.address?.phone || userData?.phone || ''
                 },
                 theme: {
                     color: '#1B4B9C'
                 },
                 handler: async (response) => {
+                    paymentHandled = true;
                     try {
+                        if (
+                            !response?.razorpay_order_id ||
+                            !response?.razorpay_payment_id ||
+                            !response?.razorpay_signature
+                        ) {
+                            throw new Error('Incomplete payment response received.');
+                        }
+
                         const verifyRes = await axiosInstance.post('/wallet/topup/verify', {
                             razorpay_order_id: response.razorpay_order_id,
                             razorpay_payment_id: response.razorpay_payment_id,
@@ -297,14 +428,14 @@ const LuxeResinPay = ({ user = null }) => {
                             if (updatedWallet) {
                                 setWallet(updatedWallet);
                             } else {
-                                fetchWallet();
+                                fetchWallet({ silent: true });
                             }
 
                             if (pageRef.current !== 1) {
                                 setLoadingPassbook(true);
                                 setPage(1);
                             } else {
-                                fetchPassbookRef.current?.(1, filterTypeRef.current);
+                                fetchPassbookRef.current?.(1, filterTypeRef.current, { silent: true });
                             }
                         }
 
@@ -314,6 +445,9 @@ const LuxeResinPay = ({ user = null }) => {
                             verifyErr.response?.data?.message ||
                                 'Verification pending — if deducted, your balance will auto-sync shortly.'
                         );
+                        // Trigger backend auto-reconcile & silent ledger sync
+                        fetchWalletRef.current?.({ silent: true });
+                        fetchPassbookRef.current?.(1, filterTypeRef.current, { silent: true });
                     } finally {
                         if (isMountedRef.current) setProcessingTopup(false);
                         topupLockRef.current = false;
@@ -321,6 +455,7 @@ const LuxeResinPay = ({ user = null }) => {
                 },
                 modal: {
                     ondismiss: () => {
+                        if (paymentHandled) return;
                         if (isMountedRef.current) setProcessingTopup(false);
                         topupLockRef.current = false;
                     }
@@ -329,9 +464,8 @@ const LuxeResinPay = ({ user = null }) => {
 
             const rzp = new window.Razorpay(options);
             rzp.on('payment.failed', (failure) => {
+                // Keep lock active while Razorpay retry popup stays open; ondismiss unlocks on close
                 toast.error(failure?.error?.description || 'Payment failed. No amount was added.');
-                if (isMountedRef.current) setProcessingTopup(false);
-                topupLockRef.current = false;
             });
             rzp.open();
         } catch (err) {
@@ -341,8 +475,8 @@ const LuxeResinPay = ({ user = null }) => {
         }
     };
 
-    const balanceRupees = wallet?.balanceInRupees ?? 0;
     const safeTransactions = Array.isArray(transactions) ? transactions : [];
+    const pinActionsDisabled = Boolean(wallet?.isFrozen) || processingTopup;
 
     return (
         <div className="relative min-h-screen bg-[#2C64BC] text-[#462E25] py-12 md:py-20 px-4 sm:px-6 lg:px-8 overflow-x-clip selection:bg-[#FFFDFB]/35 selection:text-[#1B4B9C]">
@@ -514,11 +648,12 @@ const LuxeResinPay = ({ user = null }) => {
                         {wallet && (
                             <button
                                 type="button"
+                                disabled={pinActionsDisabled}
                                 onClick={() => {
                                     setPinModalMode(wallet.pinSet ? 'CHANGE' : 'SETUP');
                                     setPinModalOpen(true);
                                 }}
-                                className="px-5 py-2.5 text-[11px] font-extrabold uppercase tracking-[0.16em] rounded-full bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] shadow-[0_14px_28px_-10px_rgba(16,32,68,0.55)] hover:-translate-y-0.5 transition-all cursor-pointer"
+                                className="px-5 py-2.5 text-[11px] font-extrabold uppercase tracking-[0.16em] rounded-full bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] shadow-[0_14px_28px_-10px_rgba(16,32,68,0.55)] hover:-translate-y-0.5 transition-all cursor-pointer disabled:opacity-45 disabled:hover:translate-y-0 disabled:cursor-not-allowed"
                             >
                                 {wallet.pinSet ? '🔐 Change 6-Digit PIN' : '🔐 Set 6-Digit PIN'}
                             </button>
@@ -526,11 +661,12 @@ const LuxeResinPay = ({ user = null }) => {
                         {wallet?.pinSet && (
                             <button
                                 type="button"
+                                disabled={pinActionsDisabled}
                                 onClick={() => {
                                     setPinModalMode('FORGOT');
                                     setPinModalOpen(true);
                                 }}
-                                className="px-5 py-2.5 text-[11px] font-extrabold uppercase tracking-[0.16em] rounded-full bg-[#FFFDFB]/92 hover:bg-[#FFFDFB] border border-white text-[#462E25] hover:text-[#2B5CA8] shadow-[0_12px_26px_-10px_rgba(16,42,92,0.42)] hover:-translate-y-0.5 transition-all cursor-pointer"
+                                className="px-5 py-2.5 text-[11px] font-extrabold uppercase tracking-[0.16em] rounded-full bg-[#FFFDFB]/92 hover:bg-[#FFFDFB] border border-white text-[#462E25] hover:text-[#2B5CA8] shadow-[0_12px_26px_-10px_rgba(16,42,92,0.42)] hover:-translate-y-0.5 transition-all cursor-pointer disabled:opacity-45 disabled:hover:translate-y-0 disabled:cursor-not-allowed"
                             >
                                 Reset PIN
                             </button>
@@ -538,7 +674,7 @@ const LuxeResinPay = ({ user = null }) => {
                     </div>
                 </div>
 
-                {/* Frozen / PIN Alert Banners */}
+                {/* Frozen / PIN Locked / PIN Setup Alert Banners */}
                 {wallet?.isFrozen && (
                     <div className="bg-red-50/95 backdrop-blur-xl border border-red-200 rounded-2xl p-4 sm:p-5 text-sm text-red-800 shadow-lg">
                         <strong className="uppercase tracking-wider text-red-600">
@@ -555,6 +691,30 @@ const LuxeResinPay = ({ user = null }) => {
                     </div>
                 )}
 
+                {wallet?.isPinLocked && !wallet?.isFrozen && (
+                    <div className="bg-amber-50/95 backdrop-blur-xl border border-amber-200 rounded-2xl p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+                        <p className="text-xs sm:text-sm font-semibold text-amber-900">
+                            ⏳ <strong>PIN Temporarily Locked</strong> due to multiple failed
+                            attempts
+                            {wallet.pinLockedUntil
+                                ? ` (unlocks around ${formatDateTime(wallet.pinLockedUntil)})`
+                                : ''}
+                            . You can reset it right away via Email OTP.
+                        </p>
+                        <button
+                            type="button"
+                            disabled={processingTopup}
+                            onClick={() => {
+                                setPinModalMode('FORGOT');
+                                setPinModalOpen(true);
+                            }}
+                            className="shrink-0 px-5 py-2.5 bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-[10px] font-extrabold uppercase tracking-[0.18em] rounded-full shadow-md transition-all cursor-pointer disabled:opacity-45"
+                        >
+                            Reset PIN via OTP
+                        </button>
+                    </div>
+                )}
+
                 {wallet && !wallet.pinSet && !wallet.isFrozen && (
                     <div className="bg-[#FFFDFB]/94 backdrop-blur-xl border border-white rounded-2xl p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[0_18px_38px_-14px_rgba(16,42,92,0.45)]">
                         <p className="text-xs sm:text-sm font-semibold text-[#462E25]">
@@ -563,11 +723,12 @@ const LuxeResinPay = ({ user = null }) => {
                         </p>
                         <button
                             type="button"
+                            disabled={processingTopup}
                             onClick={() => {
                                 setPinModalMode('SETUP');
                                 setPinModalOpen(true);
                             }}
-                            className="shrink-0 px-5 py-2.5 bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-[10px] font-extrabold uppercase tracking-[0.18em] rounded-full shadow-md transition-all cursor-pointer"
+                            className="shrink-0 px-5 py-2.5 bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-[10px] font-extrabold uppercase tracking-[0.18em] rounded-full shadow-md transition-all cursor-pointer disabled:opacity-45"
                         >
                             Setup PIN Now
                         </button>
@@ -649,7 +810,7 @@ const LuxeResinPay = ({ user = null }) => {
                                             Total Added
                                         </p>
                                         <p className="text-sm font-black text-[#FFFDFB] mt-0.5">
-                                            ₹{formatRupees(wallet?.lifetimeCreditedInRupees || 0)}
+                                            ₹{formatSmartRupees(wallet?.lifetimeCreditedInRupees || 0)}
                                         </p>
                                     </div>
                                     <div className="bg-white/10 backdrop-blur-md rounded-xl px-3 py-2.5 border border-white/15">
@@ -657,7 +818,7 @@ const LuxeResinPay = ({ user = null }) => {
                                             Total Spent
                                         </p>
                                         <p className="text-sm font-black text-[#FFFDFB] mt-0.5">
-                                            ₹{formatRupees(wallet?.lifetimeDebitedInRupees || 0)}
+                                            ₹{formatSmartRupees(wallet?.lifetimeDebitedInRupees || 0)}
                                         </p>
                                     </div>
                                     <div className="bg-white/10 backdrop-blur-md rounded-xl px-3 py-2.5 border border-white/15">
@@ -703,11 +864,14 @@ const LuxeResinPay = ({ user = null }) => {
                                     inputMode="numeric"
                                     value={topupAmount}
                                     onChange={(e) => {
-                                        const onlyNums = e.target.value.replace(/\D/g, '').slice(0, 6);
+                                        const onlyNums = e.target.value
+                                            .replace(/\D/g, '')
+                                            .replace(/^0+/, '')
+                                            .slice(0, 6);
                                         setTopupAmount(onlyNums);
                                     }}
                                     placeholder="Enter amount"
-                                    disabled={processingTopup || wallet?.isFrozen}
+                                    disabled={processingTopup || wallet?.isFrozen || isVaultAtCap || loadingWallet}
                                     className="w-full pl-10 pr-4 py-3.5 bg-[#F4F8FD] border border-[#462E25]/15 focus:bg-[#FFFDFB] focus:border-[#2B5CA8] focus:ring-2 focus:ring-[#356EC4]/20 rounded-xl text-2xl font-black text-[#462E25] placeholder-[#462E25]/35 outline-none transition-all disabled:opacity-50"
                                 />
                             </div>
@@ -715,14 +879,20 @@ const LuxeResinPay = ({ user = null }) => {
                             {/* Quick Amount Chips */}
                             <div className="flex flex-wrap gap-2">
                                 {QUICK_AMOUNTS.map((amt) => {
-                                    const active = Number(topupAmount) === amt;
+                                    const active = parsedTopupAmount === amt;
+                                    const exceedsCap = Boolean(wallet) && amt > effectiveMaxTopup;
                                     return (
                                         <button
                                             key={amt}
                                             type="button"
-                                            disabled={processingTopup || wallet?.isFrozen}
+                                            disabled={
+                                                processingTopup ||
+                                                wallet?.isFrozen ||
+                                                loadingWallet ||
+                                                exceedsCap
+                                            }
                                             onClick={() => setTopupAmount(String(amt))}
-                                            className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold border transition-all cursor-pointer disabled:opacity-45 ${
+                                            className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold border transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                                 active
                                                     ? 'bg-[#462E25] text-[#F7ECE6] border-[#462E25] shadow-sm'
                                                     : 'bg-[#F4F8FD] text-[#462E25] border-[#462E25]/12 hover:border-[#2B5CA8]/45 hover:bg-[#E5EFFA]'
@@ -733,23 +903,42 @@ const LuxeResinPay = ({ user = null }) => {
                                     );
                                 })}
                             </div>
+
+                            {/* Inline Cap / Limit Hint */}
+                            {wallet && maxAllowedAdd < MAX_TOPUP && !wallet.isFrozen && (
+                                <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                                    {isVaultAtCap
+                                        ? `Max vault balance of ₹${MAX_WALLET_BALANCE.toLocaleString('en-IN')} reached.`
+                                        : `You can add up to ₹${maxAllowedAdd.toLocaleString('en-IN')} more (₹${MAX_WALLET_BALANCE.toLocaleString('en-IN')} vault cap).`}
+                                </p>
+                            )}
                         </div>
 
                         <div className="space-y-3 pt-1">
                             <button
                                 type="submit"
-                                disabled={processingTopup || wallet?.isFrozen || !topupAmount}
+                                disabled={
+                                    loadingWallet ||
+                                    processingTopup ||
+                                    wallet?.isFrozen ||
+                                    isVaultAtCap ||
+                                    !isValidTopupInput
+                                }
                                 className="btn-sheen relative overflow-hidden w-full py-4 rounded-full bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-xs font-extrabold uppercase tracking-[0.18em] transition-all shadow-[0_16px_32px_-10px_rgba(16,32,68,0.55)] hover:-translate-y-0.5 cursor-pointer disabled:opacity-45 disabled:hover:translate-y-0 disabled:cursor-not-allowed"
                             >
                                 {processingTopup
                                     ? 'Opening Secure Gateway...'
-                                    : `Add ₹${formatRupees(topupAmount || 0)} via UPI / Card`}
+                                    : isVaultAtCap
+                                    ? 'Vault Limit Reached'
+                                    : isValidTopupInput
+                                    ? `Add ₹${formatRupees(parsedTopupAmount)} via UPI / Card`
+                                    : `Enter ₹${MIN_TOPUP} – ₹${effectiveMaxTopup.toLocaleString('en-IN')}`}
                             </button>
 
                             <p className="text-[10px] font-medium text-[#462E25]/65 text-center leading-relaxed">
-                                Closed-loop store credit (₹100 – ₹1,00,000), valid exclusively on
-                                LuxeResin Art &amp; non-withdrawable to bank accounts. By adding money,
-                                you agree to our{' '}
+                                Closed-loop store credit (₹100 – ₹1,00,000 per top-up, max ₹2,00,000
+                                balance), valid exclusively on LuxeResin Art &amp; non-withdrawable to
+                                bank accounts. By adding money, you agree to our{' '}
                                 <Link
                                     to="/terms-and-conditions"
                                     target="_blank"
@@ -795,7 +984,7 @@ const LuxeResinPay = ({ user = null }) => {
                                 Immutable Passbook Ledger
                             </h2>
                             <p className="text-xs font-medium text-[#462E25]/65 mt-0.5">
-                                Every rupee movement is permanently audited with balance snapshots.
+                                Every rupee movement is recorded with before &amp; after balance snapshots.
                             </p>
                         </div>
 
@@ -810,9 +999,8 @@ const LuxeResinPay = ({ user = null }) => {
                                     key={tab.id}
                                     type="button"
                                     onClick={() => {
-                                        if (filterType !== tab.id || page !== 1) {
-                                            setLoadingPassbook(true);
-                                        }
+                                        if (filterType === tab.id && page === 1) return;
+                                        setLoadingPassbook(true);
                                         setPage(1);
                                         setFilterType(tab.id);
                                     }}
@@ -852,6 +1040,7 @@ const LuxeResinPay = ({ user = null }) => {
                         ) : (
                             safeTransactions.map((tx, idx) => {
                                 const isCredit = tx?.type === 'CREDIT';
+                                const isFailed = tx?.status === 'FAILED';
                                 const cat = CATEGORY_META[tx?.category] || {
                                     label: tx?.category || 'Transaction',
                                     badge: 'bg-slate-100 text-slate-700 border-slate-200'
@@ -864,7 +1053,9 @@ const LuxeResinPay = ({ user = null }) => {
                                 return (
                                     <div
                                         key={tx?._id || `tx-${idx}`}
-                                        className="p-4 sm:px-7 sm:py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F4F8FD]/75 transition-colors"
+                                        className={`p-4 sm:px-7 sm:py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                                            isFailed ? 'bg-red-50/30 hover:bg-red-50/50' : 'hover:bg-[#F4F8FD]/75'
+                                        }`}
                                     >
                                         <div className="space-y-1.5 min-w-0">
                                             <div className="flex items-center gap-2.5 flex-wrap">
@@ -883,21 +1074,43 @@ const LuxeResinPay = ({ user = null }) => {
                                             </p>
 
                                             <p className="text-[11px] font-mono font-medium text-[#462E25]/65 break-all">
-                                                Ref: <span className="text-[#2B5CA8] font-bold">{safeRef}</span> •
-                                                Balance: ₹{formatRupees(tx?.balanceBeforeInRupees)} → ₹
-                                                {formatRupees(tx?.balanceAfterInRupees)}
+                                                Ref:{' '}
+                                                <span className="text-[#2B5CA8] font-bold">
+                                                    {safeRef}
+                                                </span>
+                                                {isFailed
+                                                    ? ` • ${
+                                                          tx?.metadata?.failureReason ||
+                                                          'Payment incomplete — balance unchanged'
+                                                      }`
+                                                    : ` • Balance: ₹${formatSmartRupees(
+                                                          tx?.balanceBeforeInRupees
+                                                      )} → ₹${formatSmartRupees(
+                                                          tx?.balanceAfterInRupees
+                                                      )}`}
                                             </p>
                                         </div>
 
                                         <div className="sm:text-right shrink-0 flex sm:flex-col items-center sm:items-end justify-between gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#462E25]/10">
                                             <p
                                                 className={`text-lg sm:text-xl font-black ${
-                                                    isCredit ? 'text-emerald-700' : 'text-red-600'
+                                                    isFailed
+                                                        ? 'text-[#462E25]/40 line-through'
+                                                        : isCredit
+                                                        ? 'text-emerald-700'
+                                                        : 'text-red-600'
                                                 }`}
                                             >
-                                                {isCredit ? '+' : '-'}₹{formatRupees(tx?.amountInRupees)}
+                                                {isFailed ? '' : isCredit ? '+' : '-'}₹
+                                                {formatSmartRupees(tx?.amountInRupees)}
                                             </p>
-                                            <span className="px-2.5 py-0.5 rounded-full bg-[#F4F8FD] border border-[#2B5CA8]/15 text-[9px] font-black uppercase tracking-widest text-[#462E25]/65">
+                                            <span
+                                                className={`px-2.5 py-0.5 rounded-full border text-[9px] font-black uppercase tracking-widest ${
+                                                    isFailed
+                                                        ? 'bg-red-50 border-red-200 text-red-700'
+                                                        : 'bg-[#F4F8FD] border-[#2B5CA8]/15 text-[#462E25]/65'
+                                                }`}
+                                            >
                                                 {tx?.status || 'COMPLETED'}
                                             </span>
                                         </div>
@@ -947,7 +1160,7 @@ const LuxeResinPay = ({ user = null }) => {
                 isOpen={pinModalOpen}
                 onClose={() => setPinModalOpen(false)}
                 mode={pinModalMode}
-                onPinUpdated={fetchWallet}
+                onPinUpdated={() => fetchWallet({ silent: true })}
             />
         </div>
     );
