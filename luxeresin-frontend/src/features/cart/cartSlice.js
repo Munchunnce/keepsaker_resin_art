@@ -42,32 +42,41 @@ export const removeCartItem = createAsyncThunk('cart/removeItem', async (itemId,
     }
 });
 
-// Helper function jo dynamic quantities ko sum up karega
-const calculateTotalQuantity = (items) => {
-    if (!Array.isArray(items)) return 0;
-    return items.reduce((total, item) => total + (item.quantity || 0), 0);
-};
-
-// Shared reset helper (Logout ke liye)
-const resetCartState = (state) => {
-    state.cart = { items: [] };
-    state.totalQuantity = 0;
-    state.appliedCoupon = null;
-    state.discountAmount = 0;
-    state.loading = false;
-    state.error = null;
-};
-
 // 5. Coupon Code Apply
 export const applyCouponCode = createAsyncThunk('cart/applyCoupon', async (code, { rejectWithValue }) => {
+    const normalizedCode = String(code || '').trim().toUpperCase();
+    if (!normalizedCode) {
+        return rejectWithValue('Please enter a coupon code.');
+    }
     try {
-        const normalizedCode = String(code || '').trim().toUpperCase();
         const response = await axiosInstance.post('/cart/apply-coupon', { code: normalizedCode });
         return { code: normalizedCode, ...(response.data?.data || {}) };
     } catch (error) {
         return rejectWithValue(error.response?.data?.message || 'Invalid coupon code');
     }
 });
+
+// Helper function jo dynamic quantities ko safe sum karega
+const calculateTotalQuantity = (items) => {
+    if (!Array.isArray(items)) return 0;
+    return items.reduce((total, item) => {
+        const qty = Number(item?.quantity);
+        return total + (Number.isFinite(qty) && qty > 0 ? Math.floor(qty) : 0);
+    }, 0);
+};
+
+// Shared reset helper (Logout / Order Complete ke liye)
+const resetCartState = (state) => {
+    state.cart = { items: [] };
+    state.totalQuantity = 0;
+    state.appliedCoupon = null;
+    state.discountAmount = 0;
+    state.loading = false;
+    state.hasFetched = false;
+    state.error = null;
+    state.mutationSeq += 1;
+    state.latestFetchRequestId = null;
+};
 
 const cartSlice = createSlice({
     name: 'cart',
@@ -77,7 +86,12 @@ const cartSlice = createSlice({
         appliedCoupon: null,
         discountAmount: 0,
         loading: false,
+        hasFetched: false,
         error: null,
+        // Stale out-of-order fetchCart responses drop karne ke liye internal guards
+        mutationSeq: 0,
+        latestFetchRequestId: null,
+        latestFetchStartSeq: 0,
     },
     reducers: {
         clearCartOnLogout: (state) => {
@@ -89,18 +103,6 @@ const cartSlice = createSlice({
         }
     },
     extraReducers: (builder) => {
-        const handleSuccess = (state, action) => {
-            state.cart = action.payload || { items: [] };
-            state.totalQuantity = calculateTotalQuantity(state.cart.items);
-            // Checkout ke baad cart khali hone par purana coupon bhi clear karo
-            if (state.totalQuantity === 0) {
-                state.appliedCoupon = null;
-                state.discountAmount = 0;
-            }
-            state.loading = false;
-            state.error = null;
-        };
-
         // Jab cart items add/update/delete hon, toh coupon reset karein taaki galat discount na lage
         const handleCartChangeSuccess = (state, action) => {
             state.cart = action.payload || { items: [] };
@@ -108,7 +110,9 @@ const cartSlice = createSlice({
             state.appliedCoupon = null;
             state.discountAmount = 0;
             state.loading = false;
+            state.hasFetched = true;
             state.error = null;
+            state.mutationSeq += 1;
         };
 
         const handlePending = (state) => {
@@ -121,9 +125,41 @@ const cartSlice = createSlice({
         };
 
         builder
-            .addCase(fetchCart.pending, handlePending)
-            .addCase(fetchCart.fulfilled, handleSuccess)
-            .addCase(fetchCart.rejected, handleReject)
+            .addCase(fetchCart.pending, (state, action) => {
+                state.loading = true;
+                state.error = null;
+                state.latestFetchRequestId = action.meta.requestId;
+                state.latestFetchStartSeq = state.mutationSeq;
+            })
+            .addCase(fetchCart.fulfilled, (state, action) => {
+                const isLatestFetch = action.meta.requestId === state.latestFetchRequestId;
+                const mutatedWhileFetching = state.mutationSeq !== state.latestFetchStartSeq;
+
+                if (isLatestFetch) {
+                    state.loading = false;
+                }
+                state.hasFetched = true;
+
+                // Agar is fetch ke dauraan koi naya fetch ya mutation ho chuka hai, toh stale data ignore karo
+                if (!isLatestFetch || mutatedWhileFetching) {
+                    return;
+                }
+
+                state.cart = action.payload || { items: [] };
+                state.totalQuantity = calculateTotalQuantity(state.cart.items);
+                if (state.totalQuantity === 0) {
+                    state.appliedCoupon = null;
+                    state.discountAmount = 0;
+                }
+                state.error = null;
+            })
+            .addCase(fetchCart.rejected, (state, action) => {
+                if (action.meta.requestId === state.latestFetchRequestId) {
+                    state.loading = false;
+                }
+                state.hasFetched = true;
+                state.error = action.payload;
+            })
 
             .addCase(addToCart.pending, handlePending)
             .addCase(addToCart.fulfilled, handleCartChangeSuccess)
@@ -144,7 +180,9 @@ const cartSlice = createSlice({
             .addCase(applyCouponCode.fulfilled, (state, action) => {
                 state.loading = false;
                 state.error = null;
-                state.discountAmount = action.payload?.discountAmount || 0;
+                const rawDiscount = Number(action.payload?.discountAmount);
+                state.discountAmount =
+                    Number.isFinite(rawDiscount) && rawDiscount > 0 ? rawDiscount : 0;
                 state.appliedCoupon =
                     action.payload?.code || String(action.meta.arg || '').trim().toUpperCase();
             })

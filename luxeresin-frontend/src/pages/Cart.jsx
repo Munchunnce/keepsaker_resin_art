@@ -6,12 +6,14 @@ import {
   updateCartItemQty,
   removeCartItem,
   applyCouponCode,
+  removeCoupon,
 } from "../features/cart/cartSlice";
 import toast from "react-hot-toast";
 
 const FREE_SHIPPING_THRESHOLD = 5000;
 const STANDARD_SHIPPING_FEE = 250;
 const MAX_COUPON_LENGTH = 32;
+const MAX_ITEM_QTY = 20;
 
 // SCULPTED 3D CLOUD PUFF CLUSTER (Unified LuxeResin Sky Theme)
 const CloudCluster = ({ className = "", scale = 1 }) => (
@@ -35,7 +37,11 @@ const toSafePositiveNumber = (val) => {
 const formatInr = (val) => {
   const num = Number(val);
   const safe = Number.isFinite(num) ? Math.max(0, num) : 0;
-  return safe.toLocaleString("en-IN");
+  const hasPaise = Math.abs(safe % 1) > 0.0001;
+  return safe.toLocaleString("en-IN", {
+    minimumFractionDigits: hasPaise ? 2 : 0,
+    maximumFractionDigits: hasPaise ? 2 : 0,
+  });
 };
 
 // Defense-in-depth image URL guard (blocks javascript: / untrusted schemes)
@@ -53,13 +59,16 @@ const isSafeImageUrl = (url) => {
 };
 
 const getAddonName = (addon) =>
-  typeof addon === "string" ? addon.trim() : String(addon?.addonName || "").trim();
+  typeof addon === "string"
+    ? addon.trim()
+    : String(addon?.addonName || "").trim();
 
-// Single Product ke exact formula se synced unit + line price calculator (Crash-Proof)
+// Single Product & Checkout ke exact formula se synced unit + line price calculator (Crash-Proof)
 const getItemPricing = (item) => {
   const product = item?.product;
   const rawQty = Number(item?.quantity);
-  const quantity = Number.isFinite(rawQty) && rawQty >= 1 ? Math.floor(rawQty) : 1;
+  const quantity =
+    Number.isFinite(rawQty) && rawQty >= 1 ? Math.floor(rawQty) : 1;
 
   if (!product || typeof product !== "object") {
     return {
@@ -78,8 +87,9 @@ const getItemPricing = (item) => {
   const effectiveBase = hasDiscount ? discountPrice : basePrice;
 
   const sizesList = Array.isArray(product.sizes) ? product.sizes : [];
-  const matchedSize = sizesList.find((s) => s?.sizeLabel === item?.selectedSize);
-  // const sizeExtra = toSafePositiveNumber(matchedSize?.priceModifier);
+  const matchedSize = sizesList.find(
+    (s) => s?.sizeLabel === item?.selectedSize
+  );
   const rawSizeExtra = Number(matchedSize?.priceModifier);
   const sizeExtra = Number.isFinite(rawSizeExtra) ? rawSizeExtra : 0;
 
@@ -102,8 +112,8 @@ const getItemPricing = (item) => {
     return sum + toSafePositiveNumber(matchedAddon?.extraPrice);
   }, 0);
 
-  const unitPrice = effectiveBase + sizeExtra + addonsExtra;
-  const originalUnitPrice = basePrice + sizeExtra + addonsExtra;
+  const unitPrice = Math.max(0, effectiveBase + sizeExtra + addonsExtra);
+  const originalUnitPrice = Math.max(0, basePrice + sizeExtra + addonsExtra);
 
   return {
     unitPrice,
@@ -131,24 +141,63 @@ const Cart = () => {
   const busyLockRef = useRef(false);
   const couponLockRef = useRef(false);
   const isMountedRef = useRef(true);
+  const lastFocusSyncRef = useRef(0);
 
-  const { cart, loading, appliedCoupon, discountAmount } = useSelector(
+  const { cart, hasFetched, appliedCoupon, discountAmount } = useSelector(
     (state) => state.cart || {}
   );
 
+  // Initial fetch + stale-tab / Ctrl+Shift+T / bfcache live sync
   useEffect(() => {
     isMountedRef.current = true;
     dispatch(fetchCart());
+
+    const syncCart = (force = false) => {
+      if (busyLockRef.current || couponLockRef.current) return;
+      const now = Date.now();
+      if (!force && now - lastFocusSyncRef.current < 3000) return;
+      lastFocusSyncRef.current = now;
+      dispatch(fetchCart());
+    };
+
+    const handlePageShow = (event) => {
+      if (event.persisted) syncCart(true);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") syncCart(false);
+    };
+
+    window.addEventListener("pageshow", handlePageShow);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       isMountedRef.current = false;
+      window.removeEventListener("pageshow", handlePageShow);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [dispatch]);
 
   const items = Array.isArray(cart?.items) ? cart.items : [];
 
-  // Orphaned (deleted) ya out-of-stock artifacts check
+  // Same product ke alag sizes/colors ka combined bag quantity map (O(N))
+  const productQtyMap = items.reduce((map, item) => {
+    const pid = item?.product?._id || item?.product;
+    if (pid) {
+      const key = String(pid);
+      const rawQ = Number(item?.quantity);
+      const q = Number.isFinite(rawQ) && rawQ >= 1 ? Math.floor(rawQ) : 1;
+      map.set(key, (map.get(key) || 0) + q);
+    }
+    return map;
+  }, new Map());
+
+  // Orphaned (deleted), deactivated, ya 0-stock artifacts check
   const hasUnavailableItems = items.some(
-    (item) => !item?.product || item.product.inStock === false
+    (item) =>
+      !item?.product ||
+      item.product.isActive === false ||
+      item.product.inStock === false ||
+      Number(item.product.stock ?? 0) <= 0
   );
 
   // Accurate subtotal & original MRP total (Discount + Size Modifier + Addons x Qty)
@@ -193,7 +242,7 @@ const Cart = () => {
 
   const handleApplyCoupon = async (e) => {
     e.preventDefault();
-    if (couponLockRef.current || applyingCoupon) return;
+    if (couponLockRef.current || applyingCoupon || busyLockRef.current) return;
 
     const cleanedCode = couponCode.trim().toUpperCase();
     if (!cleanedCode) return;
@@ -374,8 +423,8 @@ const Cart = () => {
     </div>
   );
 
-  // INITIAL LOADING STATE
-  if (loading && !cart) {
+  // INITIAL LOADING STATE (First DB fetch complete hone tak Empty Vault flash nahi hoga)
+  if (!hasFetched && items.length === 0) {
     return (
       <div className="relative min-h-screen bg-[#2C64BC] flex justify-center items-center px-4 overflow-x-clip">
         {renderSharedStyles()}
@@ -460,7 +509,10 @@ const Cart = () => {
               className="text-4xl sm:text-5xl font-black tracking-tight leading-[1.1]"
               style={{ perspective: "900px" }}
             >
-              <span aria-hidden="true" className="inline-flex flex-wrap gap-x-[0.26em]">
+              <span
+                aria-hidden="true"
+                className="inline-flex flex-wrap gap-x-[0.26em]"
+              >
                 {[
                   { word: "Your", cls: "text-3d-sky", offset: 0 },
                   { word: "Selected", cls: "text-3d-sky", offset: 5 },
@@ -502,7 +554,8 @@ const Cart = () => {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
             {freeShippingRemaining === 0 ? (
               <p className="text-xs sm:text-sm font-black text-emerald-700 flex items-center gap-2">
-                <span>✨</span> Complimentary Insured Pan-India Shipping Unlocked!
+                <span>✨</span> Complimentary Insured Pan-India Shipping
+                Unlocked!
               </p>
             ) : (
               <p className="text-xs sm:text-sm font-bold text-[#462E25]">
@@ -537,16 +590,31 @@ const Cart = () => {
           <div className="lg:col-span-8 space-y-5">
             {items.map((item, idx) => {
               const product = item?.product;
-              const isUnavailable = !product || product.inStock === false;
+              const pid = product?._id ? String(product._id) : "";
+              const availableStock = Math.max(0, Number(product?.stock ?? 0));
+              const isUnavailable =
+                !product ||
+                product.isActive === false ||
+                product.inStock === false ||
+                availableStock <= 0;
               const isBusy = busyItemId === item?._id;
               const {
                 unitPrice,
-                // originalUnitPrice,
                 lineTotal,
                 originalLineTotal,
                 quantity,
                 hasDiscount,
               } = getItemPricing(item);
+              const combinedProductQty = pid
+                ? productQtyMap.get(pid) || quantity
+                : quantity;
+              const isOverStock =
+                !isUnavailable && combinedProductQty > availableStock;
+              const isAtMaxQty =
+                !isUnavailable &&
+                (quantity >= MAX_ITEM_QTY ||
+                  combinedProductQty >= availableStock);
+
               const addonLabels = (
                 Array.isArray(item?.selectedAddons) ? item.selectedAddons : []
               )
@@ -561,7 +629,9 @@ const Cart = () => {
 
               const handleNavigateProduct = () => {
                 if (hasValidSlug) {
-                  navigate(`/product/${encodeURIComponent(product.slug.trim())}`);
+                  navigate(
+                    `/product/${encodeURIComponent(product.slug.trim())}`
+                  );
                 }
               };
 
@@ -571,6 +641,8 @@ const Cart = () => {
                   className={`relative overflow-hidden bg-[#FFFDFB]/94 backdrop-blur-xl p-5 sm:p-6 rounded-[26px] border flex flex-col sm:flex-row gap-5 sm:gap-6 transition-all duration-300 group shadow-[0_24px_54px_-18px_rgba(12,35,82,0.48)] ${
                     isUnavailable
                       ? "border-red-300 bg-red-50/90"
+                      : isOverStock
+                      ? "border-amber-300"
                       : "border-white hover:-translate-y-0.5 hover:shadow-[0_30px_64px_-18px_rgba(12,35,82,0.58)]"
                   }`}
                 >
@@ -578,6 +650,8 @@ const Cart = () => {
                     className={`absolute top-0 inset-x-0 h-1 ${
                       isUnavailable
                         ? "bg-red-500"
+                        : isOverStock
+                        ? "bg-amber-500"
                         : "bg-gradient-to-r from-[#1B4B9C] via-[#508AD9] to-[#462E25]"
                     }`}
                   />
@@ -619,11 +693,17 @@ const Cart = () => {
                           {product?.name || "Artifact No Longer Available"}
                         </h3>
 
-                        {isUnavailable && (
+                        {isUnavailable ? (
                           <span className="inline-block mt-1.5 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest bg-red-100 text-red-700 border border-red-200 rounded-full">
-                            {!product ? "Removed from Catalog" : "Sold Out"}
+                            {!product || product.isActive === false
+                              ? "Removed from Catalog"
+                              : "Sold Out"}
                           </span>
-                        )}
+                        ) : isOverStock ? (
+                          <span className="inline-block mt-1.5 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest bg-amber-100 text-amber-800 border border-amber-200 rounded-full">
+                            Only {availableStock} Left in Vault Stock
+                          </span>
+                        ) : null}
 
                         <div className="flex flex-wrap items-center gap-2 mt-3">
                           <span className="px-3 py-1 rounded-full bg-[#F4F8FD] border border-[#2B5CA8]/15 text-[10px] font-extrabold text-[#462E25]">
@@ -673,7 +753,7 @@ const Cart = () => {
                           aria-label="Decrease quantity"
                           disabled={isBusy || isUnavailable}
                           onClick={() => handleQtyChange(item._id, "decrease")}
-                          className="w-8 h-8 rounded-full bg-[#FFFDFB] hover:bg-[#462E25] text-[#462E25] hover:text-[#F7ECE6] font-black text-sm flex items-center justify-center shadow-sm disabled:opacity-40 transition-colors cursor-pointer"
+                          className="w-8 h-8 rounded-full bg-[#FFFDFB] hover:bg-[#462E25] text-[#462E25] hover:text-[#F7ECE6] font-black text-sm flex items-center justify-center shadow-sm disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-not-allowed"
                         >
                           −
                         </button>
@@ -683,9 +763,9 @@ const Cart = () => {
                         <button
                           type="button"
                           aria-label="Increase quantity"
-                          disabled={isBusy || isUnavailable}
+                          disabled={isBusy || isUnavailable || isAtMaxQty}
                           onClick={() => handleQtyChange(item._id, "increase")}
-                          className="w-8 h-8 rounded-full bg-[#FFFDFB] hover:bg-[#462E25] text-[#462E25] hover:text-[#F7ECE6] font-black text-sm flex items-center justify-center shadow-sm disabled:opacity-40 transition-colors cursor-pointer"
+                          className="w-8 h-8 rounded-full bg-[#FFFDFB] hover:bg-[#462E25] text-[#462E25] hover:text-[#F7ECE6] font-black text-sm flex items-center justify-center shadow-sm disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-not-allowed"
                         >
                           +
                         </button>
@@ -732,12 +812,15 @@ const Cart = () => {
                     onChange={handleCouponInput}
                     maxLength={MAX_COUPON_LENGTH}
                     autoComplete="off"
+                    disabled={applyingCoupon || busyItemId !== null}
                     placeholder="ENTER CODE..."
-                    className="flex-1 px-3.5 py-2 bg-transparent outline-none uppercase font-extrabold text-xs tracking-widest text-[#462E25] w-full min-w-0 placeholder-[#462E25]/40"
+                    className="flex-1 px-3.5 py-2 bg-transparent outline-none uppercase font-extrabold text-xs tracking-widest text-[#462E25] w-full min-w-0 placeholder-[#462E25]/40 disabled:opacity-50"
                   />
                   <button
                     type="submit"
-                    disabled={applyingCoupon || !couponCode.trim()}
+                    disabled={
+                      applyingCoupon || busyItemId !== null || !couponCode.trim()
+                    }
                     className="px-5 py-2 rounded-full bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-[10px] font-extrabold uppercase tracking-[0.16em] disabled:opacity-45 transition-colors flex-shrink-0 cursor-pointer"
                   >
                     {applyingCoupon ? "..." : "Apply"}
@@ -755,11 +838,24 @@ const Cart = () => {
                 </div>
 
                 {safeDiscount > 0 && (
-                  <div className="flex justify-between items-center text-emerald-700 font-extrabold">
-                    <span>
-                      Coupon {appliedCoupon ? `(${appliedCoupon})` : ""}
+                  <div className="flex justify-between items-center text-emerald-700 font-extrabold gap-2">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="truncate">
+                        Coupon {appliedCoupon ? `(${appliedCoupon})` : ""}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Remove applied coupon"
+                        onClick={() => {
+                          dispatch(removeCoupon());
+                          toast.success("Coupon removed.");
+                        }}
+                        className="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-red-50 text-red-600 border border-red-200 hover:bg-red-100 transition-colors cursor-pointer"
+                      >
+                        ✕
+                      </button>
                     </span>
-                    <span>-₹{formatInr(safeDiscount)}</span>
+                    <span className="shrink-0">-₹{formatInr(safeDiscount)}</span>
                   </div>
                 )}
 
@@ -809,9 +905,11 @@ const Cart = () => {
 
               <button
                 type="button"
-                disabled={hasUnavailableItems || busyItemId !== null}
+                disabled={
+                  hasUnavailableItems || busyItemId !== null || applyingCoupon
+                }
                 onClick={() => navigate("/checkout")}
-                className="btn-sheen relative overflow-hidden w-full py-4 bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-xs font-extrabold uppercase tracking-[0.2em] rounded-full hover:-translate-y-0.5 transition-all duration-300 disabled:opacity-45 disabled:hover:translate-y-0 shadow-[0_18px_36px_-10px_rgba(16,32,68,0.55)] cursor-pointer"
+                className="btn-sheen relative overflow-hidden w-full py-4 bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-xs font-extrabold uppercase tracking-[0.2em] rounded-full hover:-translate-y-0.5 transition-all duration-300 disabled:opacity-45 disabled:hover:translate-y-0 shadow-[0_18px_36px_-10px_rgba(16,32,68,0.55)] cursor-pointer disabled:cursor-not-allowed"
               >
                 Secure Checkout →
               </button>

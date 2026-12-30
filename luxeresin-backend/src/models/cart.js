@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 
-// Cart ke andar har ek item ka schema (Item kya-kya information rakhega)
+// Cart ke andar har ek item ka schema
 const cartItemSchema = new mongoose.Schema({
     product: {
         type: mongoose.Schema.Types.ObjectId,
@@ -11,20 +11,33 @@ const cartItemSchema = new mongoose.Schema({
         type: Number,
         required: true,
         min: 1,
-        default: 1
+        max: 100, // DB safety ceiling; controller enforces 20 per item config
+        default: 1,
+        validate: {
+            validator: (v) => Number.isInteger(v) && v >= 1,
+            message: 'Quantity must be a positive integer.'
+        }
     },
     // --- CUSTOMIZATIONS JO USER NE SELECT KIYE ---
     selectedSize: {
         type: String,
-        default: 'Standard' // Agar koi size nahi chuna toh default Standard
+        trim: true,
+        maxLength: 60,
+        default: 'Standard'
     },
     selectedColor: {
         type: String,
+        trim: true,
+        maxLength: 60,
         default: 'Default'
     },
     selectedAddons: {
-        type: [String], // User 1 se zyada addon chun sakta hai (e.g., ["LED", "Gold Flakes"])
-        default: []
+        type: [String],
+        default: [],
+        validate: {
+            validator: (arr) => Array.isArray(arr) && arr.length <= 15,
+            message: 'Maximum 15 add-ons allowed per cart item.'
+        }
     }
 });
 
@@ -35,9 +48,17 @@ const cartSchema = new mongoose.Schema(
             type: mongoose.Schema.Types.ObjectId,
             ref: 'User',
             required: true,
-            unique: true // Ek user ke 2 cart nahi ho sakte
+            unique: true,
+            immutable: true
         },
-        items: [cartItemSchema], // Upar banaya hua item schema Array mein aayega
+        items: {
+            type: [cartItemSchema],
+            default: [],
+            validate: {
+                validator: (arr) => Array.isArray(arr) && arr.length <= 50,
+                message: 'Cart cannot hold more than 50 distinct items.'
+            }
+        },
 
         // --- ABANDONED CART RADAR TRACKING ---
         abandonedEmailSentAt: {
@@ -50,14 +71,12 @@ const cartSchema = new mongoose.Schema(
         },
         lastRecoveryCoupon: {
             type: String,
+            trim: true,
             default: null
         }
-
-        // Cart ka total bill DB mein save nahi karte, wo API request ke time calculate karte hain 
-        // taaki agar admin product ka price change kare, toh cart ka price apne aap update ho jaye!
     },
     {
-        timestamps: true,
+        timestamps: true
     }
 );
 
