@@ -7,6 +7,7 @@ import { APP_PORT } from './config/index.js';
 import connectDatabase from './config/database.js';
 import routes from './routes/index.js';
 import errorHandler from './middlewares/errorHandler.js';
+import { globalApiLimiter } from './middlewares/rateLimiter.js';
 
 // --- Enterprise Middlewares ---
 import cookieParser from 'cookie-parser';
@@ -30,7 +31,7 @@ const allowedOrigins = [
     ...(process.env.NODE_ENV !== 'production'
         ? ['http://localhost:3000', 'http://localhost:5173']
         : []),
-    process.env.CLIENT_URL
+    process.env.CLIENT_URL,
 ]
     .filter(Boolean)
     .map((url) => url.trim().replace(/\/$/, ''));
@@ -51,15 +52,46 @@ const parseCookies = (cookieHeader = '') => {
     return cookies;
 };
 
+// Zero-Dependency NoSQL Injection ($) & Prototype Pollution Body Sanitizer
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const sanitizePayload = (obj) => {
+    if (!obj || typeof obj !== 'object' || Buffer.isBuffer(obj)) return obj;
+
+    if (Array.isArray(obj)) {
+        for (let i = 0; i < obj.length; i += 1) {
+            sanitizePayload(obj[i]);
+        }
+        return obj;
+    }
+
+    for (const key of Object.keys(obj)) {
+        if (FORBIDDEN_KEYS.has(key) || key.startsWith('$') || key.includes('.')) {
+            delete obj[key];
+        } else {
+            sanitizePayload(obj[key]);
+        }
+    }
+    return obj;
+};
+
+const sanitizeRequestBody = (req, _res, next) => {
+    if (req.body && typeof req.body === 'object') {
+        sanitizePayload(req.body);
+    }
+    next();
+};
+
 // Express app ko HTTP server mein wrap kiya Socket.io ke liye
 const server = http.createServer(app);
 
-// Socket.io Server Setup with CORS
+// Socket.io Server Setup with CORS & Frame Size DoS Cap
 const io = new Server(server, {
+    maxHttpBufferSize: 1e5, // 100 KB max frame size (memory DoS protection)
     cors: {
         origin: allowedOrigins,
-        credentials: true
-    }
+        credentials: true,
+    },
 });
 
 // ZERO-TRUST SOCKET AUTH MIDDLEWARE
@@ -71,7 +103,7 @@ io.use((socket, next) => {
             socket.handshake.auth?.token ||
             cookies.accessToken ||
             cookies.token ||
-           cookies.access_token;
+            cookies.access_token;
 
         if (token && process.env.JWT_SECRET) {
             const decoded = jwt.verify(token, process.env.JWT_SECRET);
@@ -130,19 +162,19 @@ app.use(helmet());
 app.use(
     cors({
         origin: allowedOrigins,
-        credentials: true
+        credentials: true,
     })
 );
 
 // Morgan hamesha webhook route se UPAR rakhein taaki Razorpay webhook hits bhi log hon
 app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
 
-// Production Health Check Endpoint
+// Production Health Check Endpoint (Rate limiter se bahar taaki Render health checks fail na hon)
 app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok', uptime: Math.floor(process.uptime()) });
 });
 
-// Razorpay Webhook MUST stay BEFORE express.json() for raw HMAC signature verification
+// Razorpay Webhook MUST stay BEFORE express.json() & globalApiLimiter for raw HMAC signature verification
 app.post(
     '/api/v1/auth/wallet/webhook/razorpay',
     express.raw({ type: 'application/json', limit: '1mb' }),
@@ -152,11 +184,20 @@ app.post(
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(cookieParser());
+app.use(sanitizeRequestBody);
 
 // ==========================================
-// 2. ROUTES
+// 2. ROUTES (Protected by Global API Rate Limiter)
 // ==========================================
-app.use('/api/v1/auth', routes);
+app.use('/api/v1/auth', globalApiLimiter, routes);
+
+// Clean JSON 404 Handler (Express default HTML leak rokne ke liye)
+app.use((_req, res) => {
+    res.status(404).json({
+        success: false,
+        message: 'Requested endpoint not found.',
+    });
+});
 
 // ==========================================
 // 3. ERROR HANDLER (Must be the last middleware)
@@ -171,10 +212,10 @@ const startServer = async () => {
         await connectDatabase();
 
         const PORT = process.env.PORT || APP_PORT || 5000;
-        
+
         server.listen(PORT, () => {
             console.log(`🚀 Server running on port ${PORT}`);
-            console.log(`⚡ Socket.io is active with private user rooms`);
+            console.log('⚡ Socket.io is active with private user rooms');
         });
     } catch (error) {
         console.error('❌ Server startup failed:', error.message);
@@ -182,8 +223,24 @@ const startServer = async () => {
     }
 };
 
+let isShuttingDown = false;
+
 const gracefulShutdown = (signal) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
     console.log(`🛑 ${signal} received. Closing server gracefully...`);
+
+    // Active Socket.IO connections close karein taaki server.close() hang na ho
+    io.disconnectSockets(true);
+
+    const forceExitTimer = setTimeout(() => {
+        console.error('⚠️ Forced shutdown after 10s timeout.');
+        process.exit(1);
+    }, 10000);
+    if (typeof forceExitTimer.unref === 'function') {
+        forceExitTimer.unref();
+    }
+
     server.close(async () => {
         try {
             await mongoose.connection.close();
