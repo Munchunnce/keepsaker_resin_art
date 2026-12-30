@@ -173,6 +173,7 @@ const Checkout = () => {
   const {
     cart,
     loading: cartLoading,
+    hasFetched: cartHasFetched = false,
     discountAmount = 0,
     appliedCoupon,
   } = useSelector((state) => state.cart || {});
@@ -279,12 +280,12 @@ const Checkout = () => {
     [cartItems]
   );
 
-  // Cart load hone ke baad hi empty check par redirect karo (replace: true prevents back-button loop)
+  // Cart server se kam se kam 1 baar fetch hone ke baad hi empty check par redirect karo
   useEffect(() => {
-    if (!cartLoading && cart && items.length === 0 && !isOrderSuccess) {
+    if (cartHasFetched && !cartLoading && items.length === 0 && !isOrderSuccess) {
       navigate("/cart", { replace: true });
     }
-  }, [cart, cartLoading, items.length, navigate, isOrderSuccess]);
+  }, [cartHasFetched, cartLoading, items.length, navigate, isOrderSuccess]);
 
   // LIVE ACCURATE MATH (Discount + Size Modifier + Addons x Qty)
   const { subtotal, originalSubtotal } = items.reduce(
@@ -858,7 +859,7 @@ const Checkout = () => {
     }
   };
 
-  if (cartLoading && !cart) {
+  if (!cartHasFetched && items.length === 0 && !isOrderSuccess) {
     return (
       <div className="min-h-screen bg-gradient-to-b from-[#1B4B9C] via-[#346DC3] to-[#508AD9] flex justify-center items-center px-4">
         <div className="bg-[#FFFDFB]/94 backdrop-blur-xl border border-white rounded-[28px] px-8 py-7 shadow-[0_28px_60px_-15px_rgba(12,35,82,0.5)] flex flex-col items-center gap-4 text-center">
