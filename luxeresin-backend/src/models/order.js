@@ -1,5 +1,11 @@
 import mongoose from 'mongoose';
 
+const normalizeOptionalUniqueString = (val) => {
+    if (typeof val !== 'string') return undefined;
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+};
+
 // 1. Immutable Item Schema (Permanent Snapshot Record)
 const orderItemSchema = new mongoose.Schema({
     productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true },
@@ -11,10 +17,23 @@ const orderItemSchema = new mongoose.Schema({
     quantity: { type: Number, required: true, min: 1 },
     selectedSize: { type: String, default: 'Standard', maxLength: 60 },
     selectedColor: { type: String, default: 'Default', maxLength: 60 },
-    selectedAddons: { type: [String], default: [] },
+    selectedAddons: {
+        type: [String],
+        default: [],
+        set: (val) =>
+            Array.isArray(val)
+                ? val
+                      .map((entry) =>
+                          typeof entry === 'string'
+                              ? entry.trim()
+                              : String(entry?.addonName || '').trim()
+                      )
+                      .filter(Boolean)
+                : [],
+    },
 
     // Total price of THIS specific item (including size + addons * qty)
-    itemFinalPrice: { type: Number, required: true, min: 0 }
+    itemFinalPrice: { type: Number, required: true, min: 0 },
 });
 
 // 2. Shipping Address Schema (Strict Format + Storage-Bloat Guards)
@@ -25,7 +44,7 @@ const shippingSchema = new mongoose.Schema(
         pincode: { type: String, required: true, trim: true, match: /^[0-9]{6}$/ },
         streetAddress: { type: String, required: true, trim: true, maxLength: 200 },
         city: { type: String, required: true, trim: true, maxLength: 60 },
-        state: { type: String, required: true, trim: true, maxLength: 60 }
+        state: { type: String, required: true, trim: true, maxLength: 60 },
     },
     { _id: false }
 );
@@ -42,12 +61,12 @@ const shipmentSchema = new mongoose.Schema(
             default: '',
             validate: {
                 validator: (val) => !val || /^https:\/\/[^\s]+$/i.test(val),
-                message: 'Tracking URL must be a valid https:// link'
-            }
+                message: 'Tracking URL must be a valid https:// link',
+            },
         },
         shippedAt: { type: Date, default: null },
         estimatedDelivery: { type: Date, default: null },
-        deliveredAt: { type: Date, default: null }
+        deliveredAt: { type: Date, default: null },
     },
     { _id: false }
 );
@@ -58,15 +77,19 @@ const orderSchema = new mongoose.Schema(
         user: {
             type: mongoose.Schema.Types.ObjectId,
             ref: 'User',
-            required: true
+            required: true,
         },
         orderItems: {
             type: [orderItemSchema],
-            required: true
+            required: true,
+            validate: {
+                validator: (arr) => Array.isArray(arr) && arr.length > 0,
+                message: 'Order must contain at least one item',
+            },
         },
         shippingAddress: {
             type: shippingSchema,
-            required: true
+            required: true,
         },
 
         // --- BILLING MATHEMATICS ---
@@ -81,12 +104,12 @@ const orderSchema = new mongoose.Schema(
         paymentMethod: {
             type: String,
             enum: ['COD', 'ONLINE', 'LUXERESIN_PAY'],
-            required: true
+            required: true,
         },
         paymentStatus: {
             type: String,
             enum: ['PENDING', 'COMPLETED', 'FAILED', 'REFUNDED'],
-            default: 'PENDING'
+            default: 'PENDING',
         },
         razorpayOrderId: { type: String, trim: true, default: null },
         transactionId: { type: String, trim: true, default: null },
@@ -96,80 +119,91 @@ const orderSchema = new mongoose.Schema(
         walletTransactionId: {
             type: mongoose.Schema.Types.ObjectId,
             ref: 'WalletTransaction',
-            default: null
+            default: null,
         },
         refundTransactionId: {
             type: mongoose.Schema.Types.ObjectId,
             ref: 'WalletTransaction',
-            default: null
+            default: null,
         },
         refundStatus: {
             type: String,
             enum: ['NONE', 'REFUNDED_TO_WALLET', 'REFUNDED_TO_SOURCE'],
-            default: 'NONE'
+            default: 'NONE',
         },
         idempotencyKey: {
             type: String,
             trim: true,
-            default: undefined
+            default: undefined,
+            set: normalizeOptionalUniqueString,
         },
 
         // --- SEQUENTIAL PDF INVOICE METADATA ---
         invoiceNumber: {
             type: String,
             trim: true,
-            default: undefined
+            default: undefined,
+            set: normalizeOptionalUniqueString,
         },
         invoiceGeneratedAt: {
             type: Date,
-            default: null
+            default: null,
         },
 
         // --- COURIER & AWB TRACKING ---
         shipment: {
             type: shipmentSchema,
-            default: () => ({})
+            default: () => ({}),
         },
 
         orderStatus: {
             type: String,
             enum: ['PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'RTO'],
-            default: 'PLACED'
+            default: 'PLACED',
         },
         cancelledAt: {
             type: Date,
-            default: null
+            default: null,
         },
         rtoMarkedAt: {
             type: Date,
-            default: null
+            default: null,
         },
         rtoReason: {
             type: String,
             trim: true,
             maxLength: 200,
-            default: ''
+            default: '',
         },
         // --- INVENTORY AUDIT FLAGS (Zero Double-Deduct / Zero Fake-Restore) ---
         stockDeducted: {
             type: Boolean,
-            default: false
+            default: false,
         },
         stockRestored: {
             type: Boolean,
-            default: false
-        }
+            default: false,
+        },
     },
     {
-        timestamps: true
+        timestamps: true,
     }
 );
 
-// Production Indexes (O(log N) Lookups + Atlas M0 RAM Optimized)
+// Production Indexes (O(log N) Lookups + Atlas M0 RAM Optimized + Zero IndexOptionsConflict)
 orderSchema.index({ user: 1, createdAt: -1 });
 orderSchema.index({ createdAt: -1 });
+orderSchema.index({ orderStatus: 1, createdAt: -1 });
 orderSchema.index({ utrNumber: 1 });
 orderSchema.index({ razorpayOrderId: 1 });
+orderSchema.index(
+    { transactionId: 1 },
+    { unique: true, partialFilterExpression: { transactionId: { $gt: '' } } }
+);
+orderSchema.index(
+    { paymentStatus: 1, createdAt: -1 },
+    { partialFilterExpression: { paymentMethod: 'ONLINE', paymentStatus: 'PENDING' } }
+);
 orderSchema.index(
     { idempotencyKey: 1 },
     { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }
