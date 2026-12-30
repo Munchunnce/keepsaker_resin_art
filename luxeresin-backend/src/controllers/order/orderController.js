@@ -24,15 +24,15 @@ const ALLOWED_STATUS_TRANSITIONS = {
 };
 
 // Unpaid / failed Razorpay checkout drafts ko Customer & Admin order lists se hide rakhein
-            // (COD, LUXERESIN_PAY, aur COMPLETED / REFUNDED ONLINE orders 100% visible rahenge)
-            const VISIBLE_ORDER_FILTER = {
-                $nor: [
-                    {
-                        paymentMethod: 'ONLINE',
-                        paymentStatus: { $in: ['PENDING', 'FAILED'] },
-                    },
-                ],
-            };
+// (COD, LUXERESIN_PAY, aur COMPLETED / REFUNDED ONLINE orders 100% visible rahenge)
+const VISIBLE_ORDER_FILTER = {
+    $nor: [
+        {
+            paymentMethod: 'ONLINE',
+            paymentStatus: { $in: ['PENDING', 'FAILED'] },
+        },
+    ],
+};
 
 const escapeHtml = (value = '') =>
     String(value)
@@ -85,7 +85,7 @@ const buildOrderItemsFromCart = async (cartItems, session = null) => {
     const productIds = [...new Set(cartItems.map((item) => item.product.toString()))];
 
     const productQuery = Product.find({ _id: { $in: productIds } })
-        .select('name images basePrice discountPrice sizes addons isActive inStock stock')
+        .select('name slug images basePrice discountPrice sizes addons isActive inStock stock')
         .lean()
         .maxTimeMS(3000);
 
@@ -163,7 +163,7 @@ const buildOrderItemsFromCart = async (cartItems, session = null) => {
             }
         }
 
-        const unitPrice = itemBasePrice + extraSizePrice + extraAddonsPrice;
+        const unitPrice = Math.max(0, itemBasePrice + extraSizePrice + extraAddonsPrice);
         const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
         const itemFinalPrice = unitPrice * qty;
         itemsTotal += itemFinalPrice;
@@ -235,22 +235,21 @@ const orderController = {
         const { error, value } = checkoutSchema.validate(req.body);
         if (error) return next(error);
 
+        const rawHeaderKey =
+            typeof req.headers['x-idempotency-key'] === 'string'
+                ? req.headers['x-idempotency-key'].trim()
+                : '';
+        const validHeaderKey =
+            rawHeaderKey.length >= 8 && rawHeaderKey.length <= 100 ? rawHeaderKey : '';
+        const clientIdempotencyKey = value.idempotencyKey || validHeaderKey || '';
+
         try {
             // ==========================================================
             // BRANCH A: LUXERESIN PAY (ACID ATOMIC 1-TAP WALLET CHECKOUT)
             // ==========================================================
             if (value.paymentMethod === 'LUXERESIN_PAY') {
-                const rawHeaderKey =
-                    typeof req.headers['x-idempotency-key'] === 'string'
-                        ? req.headers['x-idempotency-key'].trim()
-                        : '';
-                const validHeaderKey =
-                    rawHeaderKey.length >= 8 && rawHeaderKey.length <= 100 ? rawHeaderKey : '';
-
                 const idempotencyKey =
-                    value.idempotencyKey ||
-                    validHeaderKey ||
-                    `lrpay_order_${req.user._id}_${Date.now()}`;
+                    clientIdempotencyKey || `lrpay_order_${req.user._id}_${Date.now()}`;
 
                 const existingOrder = await Order.findOne({
                     idempotencyKey,
@@ -449,8 +448,34 @@ const orderController = {
             // ==========================================================
             // BRANCH B: COD & ONLINE FLOW
             // ==========================================================
-            if (value.paymentMethod === 'ONLINE' && value.utrNumber) {
-                const existingOrderWithUtr = await Order.findOne({ utrNumber: value.utrNumber })
+
+            // COD Double-Click / Retry Idempotency Guard (if client sends idempotencyKey)
+            if (value.paymentMethod === 'COD' && clientIdempotencyKey) {
+                const existingCodOrder = await Order.findOne({
+                    idempotencyKey: clientIdempotencyKey,
+                    user: req.user._id,
+                }).lean();
+
+                if (existingCodOrder) {
+                    return res.status(200).json({
+                        success: true,
+                        message: 'Order already placed.',
+                        data: existingCodOrder,
+                    });
+                }
+            }
+
+            // Anti-Spoofing Guard: ONLINE order par client kabhi bhi Razorpay ID (order_/pay_) inject nahi kar sakta
+            let safeUtrNumber = value.utrNumber || null;
+            if (value.paymentMethod === 'ONLINE' && safeUtrNumber) {
+                if (/^(order_|pay_)/i.test(safeUtrNumber)) {
+                    return next(
+                        CustomErrorHandler.badRequest(
+                            'Invalid payment reference format for online checkout.'
+                        )
+                    );
+                }
+                const existingOrderWithUtr = await Order.findOne({ utrNumber: safeUtrNumber })
                     .select('_id')
                     .lean();
                 if (existingOrderWithUtr) {
@@ -593,9 +618,12 @@ const orderController = {
                     couponCode: validCoupon ? validCoupon.code : null,
                     paymentMethod: value.paymentMethod,
                     orderStatus: 'PLACED',
-                    utrNumber: value.utrNumber || null,
+                    utrNumber: value.paymentMethod === 'ONLINE' ? null : safeUtrNumber,
                     stockDeducted: codStockDeducted,
                     stockRestored: false,
+                    ...(value.paymentMethod === 'COD' && clientIdempotencyKey
+                        ? { idempotencyKey: clientIdempotencyKey }
+                        : {}),
                     ...(invoiceNumber ? { invoiceNumber, invoiceGeneratedAt } : {}),
                 });
 
@@ -818,7 +846,7 @@ const orderController = {
         }
     },
 
-    // 4. UPDATE ORDER STATUS (Admin — State-Transition Guard + Auto ACID Refund & Stock Restore on Cancel)
+    // 4. UPDATE ORDER STATUS (Admin — Atomic State-Transition Guard + Auto ACID Refund & Stock Restore on Cancel)
     async updateStatus(req, res, next) {
         try {
             const { id } = req.params;
@@ -956,23 +984,36 @@ const orderController = {
                     }
                 }
 
-                if (
-                    updatePayload.orderStatus === 'CANCELLED' &&
-                    !updatePayload.paymentStatus &&
-                    existingOrder.paymentStatus === 'PENDING'
-                ) {
-                    updatePayload.paymentStatus = 'FAILED';
-                    updatePayload.cancelledAt = new Date();
+                if (updatePayload.orderStatus === 'CANCELLED') {
+                    if (!existingOrder.cancelledAt) {
+                        updatePayload.cancelledAt = new Date();
+                    }
+                    if (!updatePayload.paymentStatus && existingOrder.paymentStatus === 'PENDING') {
+                        updatePayload.paymentStatus = 'FAILED';
+                    }
                 }
 
-                updatedOrder = await Order.findByIdAndUpdate(
-                    id,
+                // Atomic precondition check: concurrent Customer Cancel vs Admin Update overwrite guard
+                updatedOrder = await Order.findOneAndUpdate(
+                    {
+                        _id: id,
+                        orderStatus: existingOrder.orderStatus,
+                        paymentStatus: existingOrder.paymentStatus,
+                    },
                     { $set: updatePayload },
                     { returnDocument: 'after' }
                 ).populate('user', 'full_name name email');
 
+                if (!updatedOrder) {
+                    return next(
+                        CustomErrorHandler.badRequest(
+                            'Order status changed concurrently. Please refresh and try again.'
+                        )
+                    );
+                }
+
                 // COD Admin Cancel -> Atomic double-restore-safe stock restoration
-                if (updatedOrder?.orderStatus === 'CANCELLED') {
+                if (updatedOrder.orderStatus === 'CANCELLED') {
                     const claimedRestore = await Order.findOneAndUpdate(
                         {
                             _id: updatedOrder._id,
@@ -1198,7 +1239,7 @@ const orderController = {
         }
     },
 
-    // 6. UPDATE SHIPMENT / AWB TRACKING (Admin — Auto-Ship + Socket + Dispatch Email)
+    // 6. UPDATE SHIPMENT / AWB TRACKING (Admin — Atomic State Lock + Auto-Ship + Socket + Dispatch Email)
     async updateShipment(req, res, next) {
         try {
             const { id } = req.params;
@@ -1279,8 +1320,12 @@ const orderController = {
                 ? new Date(value.estimatedDelivery)
                 : existingOrder.shipment?.estimatedDelivery || null;
 
-            const updatedOrder = await Order.findByIdAndUpdate(
-                id,
+            // Atomic guard: concurrent customer cancel hone par cancelled order SHIPPED na ho
+            const updatedOrder = await Order.findOneAndUpdate(
+                {
+                    _id: id,
+                    orderStatus: { $nin: ['CANCELLED', 'DELIVERED', 'RTO'] },
+                },
                 {
                     $set: {
                         orderStatus: 'SHIPPED',
@@ -1295,6 +1340,14 @@ const orderController = {
             )
                 .populate('user', 'full_name name email')
                 .maxTimeMS(3000);
+
+            if (!updatedOrder) {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        'Order was cancelled or finalized before shipment could be attached.'
+                    )
+                );
+            }
 
             // PRIVATE SOCKET ROOMS ONLY (Customer App.jsx + AdminOrders dono auto-sync honge)
             const io = req.app.get('io');

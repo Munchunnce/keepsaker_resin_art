@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
-import { Order, Cart, Coupon, CheckoutDropoff } from '../../models/index.js';
+import { Order, Cart, Coupon, Counter, CheckoutDropoff } from '../../models/index.js';
 import {
     assertStockAvailable,
     deductStockForOrderItems,
@@ -49,14 +49,22 @@ export const finalizeStandardOrderPayment = async ({
     if (!orderId && !razorpayOrderId) {
         throw CustomErrorHandler.badRequest('Missing order reference identifier.');
     }
+    if (typeof razorpayPaymentId !== 'string' || !razorpayPaymentId.trim()) {
+        throw CustomErrorHandler.badRequest('Missing valid Razorpay payment ID.');
+    }
 
-    const query = orderId
-        ? { _id: orderId }
-        : { $or: [{ razorpayOrderId }, { utrNumber: razorpayOrderId }] };
+    const cleanPaymentId = razorpayPaymentId.trim();
+
+    // STRICT LOOKUP: Kabhi bhi user-supplied utrNumber ko razorpayOrderId ke roop mein trust mat karein
+    const query = orderId ? { _id: orderId } : { razorpayOrderId };
 
     const preCheck = await Order.findOne(query);
     if (!preCheck) {
         throw CustomErrorHandler.notFound('Order not found!');
+    }
+
+    if (preCheck.paymentMethod !== 'ONLINE') {
+        throw CustomErrorHandler.badRequest('Online payment verification is only valid for ONLINE orders.');
     }
 
     if (preCheck.paymentStatus === 'COMPLETED' || preCheck.paymentStatus === 'REFUNDED') {
@@ -70,7 +78,9 @@ export const finalizeStandardOrderPayment = async ({
     if (expectedAmountInPaise !== null) {
         const orderAmountInPaise = Math.round(Number(preCheck.finalTotal) * 100);
         if (Number(expectedAmountInPaise) !== orderAmountInPaise) {
-            throw CustomErrorHandler.badRequest('Paid amount mismatch detected! Verification rejected.');
+            throw CustomErrorHandler.badRequest(
+                'Paid amount mismatch detected! Verification rejected.'
+            );
         }
     }
 
@@ -80,10 +90,26 @@ export const finalizeStandardOrderPayment = async ({
 
     try {
         await session.withTransaction(async () => {
+            // Replay Guard: Ek hi razorpayPaymentId kabhi 2 alag orders par apply na ho
+            const duplicatePaymentOrder = await Order.findOne({
+                transactionId: cleanPaymentId,
+                _id: { $ne: preCheck._id },
+            })
+                .select('_id')
+                .session(session)
+                .lean();
+
+            if (duplicatePaymentOrder) {
+                throw CustomErrorHandler.badRequest(
+                    'This payment transaction has already been applied to another order.'
+                );
+            }
+
             // Atomic Claim Lock: Concurrent verify + webhook + auto-reconcile mein sirf EK commit karega
             const updatedOrder = await Order.findOneAndUpdate(
                 {
                     _id: preCheck._id,
+                    paymentMethod: 'ONLINE',
                     paymentStatus: { $nin: ['COMPLETED', 'REFUNDED'] },
                 },
                 {
@@ -91,9 +117,12 @@ export const finalizeStandardOrderPayment = async ({
                         paymentStatus: 'COMPLETED',
                         orderStatus: 'PROCESSING',
                         razorpayOrderId: razorpayOrderId || preCheck.razorpayOrderId,
-                        transactionId: razorpayPaymentId,
-                        utrNumber: razorpayPaymentId,
+                        transactionId: cleanPaymentId,
+                        utrNumber: cleanPaymentId,
                         stockDeducted: true,
+                    },
+                    $unset: {
+                        cancelledAt: 1,
                     },
                 },
                 { returnDocument: 'after', session }
@@ -103,6 +132,21 @@ export const finalizeStandardOrderPayment = async ({
                 alreadyProcessed = true;
                 finalizedOrderId = preCheck._id;
                 return;
+            }
+
+            // Online paid order ke liye atomic sequential IST invoice number generate karein
+            if (!updatedOrder.invoiceNumber) {
+                const invoiceNumber = await Counter.getNextInvoiceNumber({ session });
+                await Order.updateOne(
+                    { _id: updatedOrder._id },
+                    {
+                        $set: {
+                            invoiceNumber,
+                            invoiceGeneratedAt: new Date(),
+                        },
+                    },
+                    { session }
+                );
             }
 
             if (!preCheck.stockDeducted) {
@@ -137,16 +181,14 @@ export const finalizeStandardOrderPayment = async ({
     }
 
     // (Frontend Verify + Webhook + Auto-Reconcile teeno cover honge)
-    const recoveredUserId =
-        populatedOrder?.user?._id || populatedOrder?.user || preCheck.user;
+    const recoveredUserId = populatedOrder?.user?._id || populatedOrder?.user || preCheck.user;
     if (recoveredUserId && populatedOrder?._id) {
         CheckoutDropoff.markUserRecovered(recoveredUserId, populatedOrder._id).catch(() => {});
     }
 
     // PRIVATE SOCKET ROOMS ONLY (Zero global PII broadcast)
     if (io && populatedOrder) {
-        const ownerId =
-            populatedOrder.user?._id?.toString() || populatedOrder.user?.toString();
+        const ownerId = populatedOrder.user?._id?.toString() || populatedOrder.user?.toString();
 
         io.to('admins_room').emit('new-order-placed', populatedOrder);
         io.to('admins_room').emit('order-status-updated', populatedOrder);
@@ -155,7 +197,7 @@ export const finalizeStandardOrderPayment = async ({
         }
     }
 
-    const safePaymentId = escapeHtml(razorpayPaymentId);
+    const safePaymentId = escapeHtml(cleanPaymentId);
 
     // NON-BLOCKING EMAIL 1: Customer Order Confirmation
     if (populatedOrder?.user?.email) {
@@ -174,6 +216,7 @@ export const finalizeStandardOrderPayment = async ({
                         <h3>Order Confirmation</h3>
                         <p>Hi ${safeCustomerName},</p>
                         <p>Thank you for your purchase. Your payment of <strong>₹${Number(populatedOrder.finalTotal).toLocaleString('en-IN')}</strong> was successful.</p>
+                        ${populatedOrder.invoiceNumber ? `<p><strong>Invoice No:</strong> ${escapeHtml(populatedOrder.invoiceNumber)}</p>` : ''}
                         <p><strong>Order ID:</strong> ${populatedOrder._id}</p>
                         <p><strong>Transaction ID:</strong> ${safePaymentId}</p>
                         <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;">
@@ -203,6 +246,7 @@ export const finalizeStandardOrderPayment = async ({
                     <div style="font-family: Arial, sans-serif; padding: 20px; border: 2px dashed #333;">
                         <h2 style="color: #333;">New Online Order Paid</h2>
                         <p><strong>Verified Via:</strong> ${escapeHtml(source)}</p>
+                        ${populatedOrder.invoiceNumber ? `<p><strong>Invoice No:</strong> ${escapeHtml(populatedOrder.invoiceNumber)}</p>` : ''}
                         <p><strong>Order ID:</strong> ${populatedOrder._id}</p>
                         <p><strong>Order Value:</strong> ₹${Number(populatedOrder.finalTotal).toLocaleString('en-IN')}</p>
                         <p><strong>Transaction ID:</strong> ${safePaymentId}</p>
@@ -332,19 +376,52 @@ const paymentController = {
             const order = await Order.findById(orderId);
             if (!order) return next(CustomErrorHandler.notFound('Order not found!'));
 
-            // SECURITY: IDOR Check (403 Forbidden taaki axios token refresh loop na chalaye)
+            // SECURITY 1: IDOR Check (403 Forbidden taaki axios token refresh loop na chalaye)
             if (req.user && order.user.toString() !== req.user._id.toString()) {
                 return next(CustomErrorHandler.forbidden('Not authorized to pay for this order.'));
             }
 
-            if (order.orderStatus === 'CANCELLED') {
-                return next(CustomErrorHandler.badRequest('Cannot pay for a cancelled order.'));
+            // SECURITY 2: Sirf ONLINE payment method orders hi Razorpay flow mein aa sakte hain
+            if (order.paymentMethod !== 'ONLINE') {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        'Online payment is not applicable for this order payment method.'
+                    )
+                );
             }
 
-            if (order.paymentStatus === 'COMPLETED') {
+            if (['CANCELLED', 'SHIPPED', 'DELIVERED', 'RTO'].includes(order.orderStatus)) {
                 return next(
-                    CustomErrorHandler.badRequest('Payment is already completed for this order.')
+                    CustomErrorHandler.badRequest(
+                        `Cannot initiate payment for a ${order.orderStatus.toLowerCase()} order.`
+                    )
                 );
+            }
+
+            if (order.paymentStatus === 'COMPLETED' || order.paymentStatus === 'REFUNDED') {
+                return next(
+                    CustomErrorHandler.badRequest('Payment is already finalized for this order.')
+                );
+            }
+
+            // SECURITY 3: Single-use coupon multi-order reuse guard (Razorpay popup khulne se pehle)
+            if (order.couponCode) {
+                const coupon = await Coupon.findOne({ code: order.couponCode }).lean();
+                const alreadyUsed = coupon?.usedBy?.some(
+                    (uid) => uid.toString() === order.user.toString()
+                );
+                if (
+                    !coupon ||
+                    !coupon.isActive ||
+                    new Date(coupon.expiryDate) < new Date() ||
+                    alreadyUsed
+                ) {
+                    return next(
+                        CustomErrorHandler.badRequest(
+                            'Applied coupon is no longer valid or has already been used. Please create a fresh order.'
+                        )
+                    );
+                }
             }
 
             // Razorpay checkout khulne se pehle live stock verify karein
@@ -355,6 +432,35 @@ const paymentController = {
                 return next(
                     CustomErrorHandler.badRequest('Invalid order amount for online payment.')
                 );
+            }
+
+            // IDEMPOTENCY: Existing razorpayOrderId hone par overwrite mat karein (orphaned UPI guard)
+            if (order.razorpayOrderId) {
+                try {
+                    const existingRzp = await razorpayInstance.orders.fetch(order.razorpayOrderId);
+                    if (existingRzp?.status === 'paid') {
+                        await reconcilePendingOnlineOrders({
+                            userId: order.user,
+                            io: req.app.get('io'),
+                        });
+                        return next(
+                            CustomErrorHandler.badRequest(
+                                'Payment has already been received for this order. Please check My Orders.'
+                            )
+                        );
+                    }
+                    if (
+                        ['created', 'attempted'].includes(existingRzp?.status) &&
+                        Number(existingRzp?.amount) === amountInPaise
+                    ) {
+                        return res.status(200).json({
+                            success: true,
+                            data: existingRzp,
+                        });
+                    }
+                } catch {
+                    // Existing order fetch fail hone par neeche fresh Razorpay order banega
+                }
             }
 
             const razorpayOrder = await razorpayInstance.orders.create({
@@ -401,7 +507,9 @@ const paymentController = {
                 !mongoose.Types.ObjectId.isValid(orderId)
             ) {
                 return next(
-                    CustomErrorHandler.badRequest('Missing or invalid Razorpay verification parameters.')
+                    CustomErrorHandler.badRequest(
+                        'Missing or invalid Razorpay verification parameters.'
+                    )
                 );
             }
 
@@ -421,7 +529,22 @@ const paymentController = {
                 );
             }
 
-            // SECURITY 2: Idempotency Guard
+            // SECURITY 2: Payment Method & State Guard
+            if (order.paymentMethod !== 'ONLINE') {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        'Payment verification is only allowed for ONLINE orders.'
+                    )
+                );
+            }
+
+            if (order.paymentStatus === 'REFUNDED') {
+                return next(
+                    CustomErrorHandler.badRequest('This order has already been refunded.')
+                );
+            }
+
+            // SECURITY 3: Idempotency Guard
             if (order.paymentStatus === 'COMPLETED') {
                 return res.status(200).json({
                     success: true,
@@ -430,15 +553,17 @@ const paymentController = {
                 });
             }
 
-            // SECURITY 3: Order-ID Binding Check (Dedicated field + legacy fallback)
-            const expectedOrderId = order.razorpayOrderId || order.utrNumber;
+            // SECURITY 4: STRICT Server-Generated Order-ID Binding (NO utrNumber fallback!)
+            const expectedOrderId = order.razorpayOrderId;
             if (!expectedOrderId || expectedOrderId !== cleanOrderId) {
                 return next(
-                    CustomErrorHandler.badRequest('Razorpay Order ID mismatch! Verification rejected.')
+                    CustomErrorHandler.badRequest(
+                        'Razorpay Order ID mismatch! Verification rejected.'
+                    )
                 );
             }
 
-            // SECURITY 4: Timing-Safe HMAC Signature Check
+            // SECURITY 5: Timing-Safe HMAC Signature Check
             const body = `${cleanOrderId}|${cleanPaymentId}`;
             const expectedSignature = crypto
                 .createHmac('sha256', keySecret)

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import { loadRazorpayScript } from "../utils/loadRazorpay";
@@ -142,10 +142,12 @@ const Checkout = () => {
     accountBlockReason: "",
   });
 
-  // LuxeResin Pay States & Anti-Double-Checkout Lock
-  const checkoutAttemptKeyRef = useRef(generateIdempotencyKey());
+  // Anti-Double-Checkout & Stale-Tab Sync Refs (React 19 Pure)
+  const checkoutAttemptKeyRef = useRef("");
+  const isSubmittingRef = useRef(false);
   const pendingAddressRef = useRef(null);
   const isMountedRef = useRef(true);
+  const lastFocusSyncRef = useRef(0);
 
   // Drop-off Radar Tracking Refs
   const enteredAtRef = useRef(0);
@@ -177,6 +179,13 @@ const Checkout = () => {
   const { user } = useSelector((state) => state.auth || {});
   const { loading } = useSelector((state) => state.order || {});
 
+  const getAttemptKey = () => {
+    if (!checkoutAttemptKeyRef.current) {
+      checkoutAttemptKeyRef.current = generateIdempotencyKey();
+    }
+    return checkoutAttemptKeyRef.current;
+  };
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -184,15 +193,8 @@ const Checkout = () => {
     };
   }, []);
 
-  // Page direct refresh par cart hydrate karo
-  useEffect(() => {
-    if (!cart && !cartLoading && !isOrderSuccess) {
-      dispatch(fetchCart());
-    }
-  }, [cart, cartLoading, dispatch, isOrderSuccess]);
-
-  // Live LuxeResin Pay wallet balance fetch (ESLint-safe)
-  const refreshWallet = async () => {
+  // Live LuxeResin Pay wallet balance fetch (Reusable + ESLint-safe)
+  const refreshWallet = useCallback(async () => {
     try {
       const res = await axiosInstance.get("/wallet");
       if (isMountedRef.current) setWallet(res.data?.data || null);
@@ -201,25 +203,56 @@ const Checkout = () => {
     } finally {
       if (isMountedRef.current) setWalletLoading(false);
     }
-  };
+  }, []);
 
+  // Checkout mount par hamesha fresh cart + wallet sync karo (Ctrl+Shift+T / stale cart guard)
   useEffect(() => {
-    let isMounted = true;
-    const loadWallet = async () => {
-      try {
-        const res = await axiosInstance.get("/wallet");
-        if (isMounted) setWallet(res.data?.data || null);
-      } catch {
-        if (isMounted) setWallet(null);
-      } finally {
-        if (isMounted) setWalletLoading(false);
+    if (!orderCompletedRef.current) {
+      dispatch(fetchCart());
+      refreshWallet();
+    }
+  }, [dispatch, refreshWallet]);
+
+  // Tab restore (Ctrl+Shift+T / bfcache) ya dusre tab se wapas aane par live Cart + Wallet sync
+  useEffect(() => {
+    const syncCheckoutState = (fromBfcache = false) => {
+      if (orderCompletedRef.current) return;
+
+      if (fromBfcache) {
+        isSubmittingRef.current = false;
+        setProcessingPayment(false);
+      }
+
+      // Active Razorpay/Wallet/COD processing ke dauraan background sync mat chalao
+      if (isSubmittingRef.current) return;
+
+      const now = Date.now();
+      if (!fromBfcache && now - lastFocusSyncRef.current < 3000) return;
+      lastFocusSyncRef.current = now;
+
+      dispatch(fetchCart());
+      refreshWallet();
+    };
+
+    const handlePageShow = (event) => {
+      if (event.persisted) {
+        syncCheckoutState(true);
       }
     };
-    loadWallet();
-    return () => {
-      isMounted = false;
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        syncCheckoutState(false);
+      }
     };
-  }, []);
+
+    window.addEventListener("pageshow", handlePageShow);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.removeEventListener("pageshow", handlePageShow);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [dispatch, refreshWallet]);
 
   // Live COD Risk Guard Policy Fetch (ESLint-safe)
   useEffect(() => {
@@ -246,10 +279,10 @@ const Checkout = () => {
     [cartItems]
   );
 
-  // Cart load hone ke baad hi empty check par redirect karo
+  // Cart load hone ke baad hi empty check par redirect karo (replace: true prevents back-button loop)
   useEffect(() => {
     if (!cartLoading && cart && items.length === 0 && !isOrderSuccess) {
-      navigate("/cart");
+      navigate("/cart", { replace: true });
     }
   }, [cart, cartLoading, items.length, navigate, isOrderSuccess]);
 
@@ -277,14 +310,29 @@ const Checkout = () => {
   const userData = user?.user || user?.data || user;
   const existingAddress = userData?.address || {};
 
-  const [formData, setFormData] = useState({
-    fullName: existingAddress.fullName || userData?.full_name || "",
-    phone: existingAddress.phone || "",
-    pincode: existingAddress.pincode || "",
-    streetAddress: existingAddress.streetAddress || "",
-    city: existingAddress.city || "",
-    state: existingAddress.state || "",
-  });
+  // Derived address merge: direct reload par Redux user aate hi auto-prefill hoga (bina user typing overwrite kiye)
+  const [addressOverrides, setAddressOverrides] = useState({});
+  const formData = {
+    fullName:
+      addressOverrides.fullName ??
+      existingAddress.fullName ??
+      userData?.full_name ??
+      "",
+    phone:
+      addressOverrides.phone ??
+      String(existingAddress.phone || "")
+        .replace(/\D/g, "")
+        .slice(0, 10),
+    pincode:
+      addressOverrides.pincode ??
+      String(existingAddress.pincode || "")
+        .replace(/\D/g, "")
+        .slice(0, 6),
+    streetAddress:
+      addressOverrides.streetAddress ?? existingAddress.streetAddress ?? "",
+    city: addressOverrides.city ?? existingAddress.city ?? "",
+    state: addressOverrides.state ?? existingAddress.state ?? "",
+  };
 
   // O(1) Hash Set for blocked COD pincodes
   const blockedPincodeSet = useMemo(
@@ -331,20 +379,20 @@ const Checkout = () => {
   const handleInputChange = (e) => {
     const { name, value } = e.target;
     if (name === "phone") {
-      setFormData((prev) => ({
+      setAddressOverrides((prev) => ({
         ...prev,
         phone: value.replace(/\D/g, "").slice(0, 10),
       }));
       return;
     }
     if (name === "pincode") {
-      setFormData((prev) => ({
+      setAddressOverrides((prev) => ({
         ...prev,
         pincode: value.replace(/\D/g, "").slice(0, 6),
       }));
       return;
     }
-    setFormData((prev) => ({ ...prev, [name]: value }));
+    setAddressOverrides((prev) => ({ ...prev, [name]: value }));
   };
 
   const getSanitizedAddress = () => ({
@@ -504,7 +552,7 @@ const Checkout = () => {
 
       // Redux cart ko live stock ke saath update karo + naya idempotency key banao
       await dispatch(fetchCart()).unwrap();
-      checkoutAttemptKeyRef.current = generateIdempotencyKey();
+      checkoutAttemptKeyRef.current = "";
       setStockModalOpen(false);
       setStockConflicts([]);
 
@@ -512,7 +560,7 @@ const Checkout = () => {
         toast.success(
           "Sold-out items removed. Exploring fresh resin artifacts ✨"
         );
-        navigate("/products");
+        navigate("/products", { replace: true });
         return;
       }
 
@@ -528,19 +576,22 @@ const Checkout = () => {
 
   // LUXERESIN PAY — 6-DIGIT PIN AUTHORIZATION CALLBACK
   const handleWalletCheckoutConfirm = async (walletPin) => {
+    if (isSubmittingRef.current) return;
     const cleanAddress = pendingAddressRef.current || getSanitizedAddress();
+
     try {
+      isSubmittingRef.current = true;
       setProcessingPayment(true);
       const res = await axiosInstance.post("/order/checkout", {
         shippingAddress: cleanAddress,
         paymentMethod: "LUXERESIN_PAY",
         couponCode: appliedCoupon || null,
         walletPin,
-        idempotencyKey: checkoutAttemptKeyRef.current,
+        idempotencyKey: getAttemptKey(),
       });
 
       // Order confirm -> naya attempt key reset karo & cart clear karo
-      checkoutAttemptKeyRef.current = generateIdempotencyKey();
+      checkoutAttemptKeyRef.current = "";
       setPinModalOpen(false);
       orderCompletedRef.current = true;
       setIsOrderSuccess(true);
@@ -548,8 +599,9 @@ const Checkout = () => {
       toast.success(
         res.data?.message || "Paid instantly via LuxeResin Pay! ⚡"
       );
-      navigate("/my-orders");
+      navigate("/my-orders", { replace: true });
     } catch (err) {
+      isSubmittingRef.current = false;
       if (isMountedRef.current) setProcessingPayment(false);
       if (handleStockConflictError(err)) return;
       toast.error(
@@ -561,7 +613,12 @@ const Checkout = () => {
   // 1. Validation Check before triggering Order
   const handlePreCheckout = (e) => {
     e.preventDefault();
-    if (loading || processingPayment) return;
+    if (loading || processingPayment || isSubmittingRef.current) return;
+
+    if (items.length === 0 || total <= 0) {
+      toast.error("Your vault bag is empty.");
+      return;
+    }
 
     const cleanAddress = getSanitizedAddress();
 
@@ -636,14 +693,17 @@ const Checkout = () => {
     executeOrderPlacement(cleanAddress);
   };
 
-  // RAZORPAY INTEGRATION LOGIC (100% Untouched)
+  // RAZORPAY INTEGRATION LOGIC (Hardened Double-Submit & Modal Lifecycle Guard)
   const handleRazorpayPayment = async (cleanAddress) => {
-    try {
-      setProcessingPayment(true);
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    setProcessingPayment(true);
 
+    try {
       const razorpayKey = import.meta.env.VITE_RAZORPAY_KEY_ID;
       if (!razorpayKey) {
         toast.error("Razorpay key is missing in frontend configuration.");
+        isSubmittingRef.current = false;
         setProcessingPayment(false);
         return;
       }
@@ -651,6 +711,7 @@ const Checkout = () => {
       const isLoaded = await loadRazorpayScript();
       if (!isLoaded || typeof window.Razorpay !== "function") {
         toast.error("Razorpay failed to load. Check your internet connection.");
+        isSubmittingRef.current = false;
         setProcessingPayment(false);
         return;
       }
@@ -659,7 +720,6 @@ const Checkout = () => {
         shippingAddress: cleanAddress,
         paymentMethod: "ONLINE",
         couponCode: appliedCoupon || null,
-        utrNumber: null,
       };
 
       const { data: orderData } = await axiosInstance.post(
@@ -680,6 +740,9 @@ const Checkout = () => {
         throw new Error("Unable to initialize Razorpay order.");
       }
 
+      let paymentHandled = false;
+      let failureReported = false;
+
       const options = {
         key: razorpayKey,
         amount: rzpOrder.amount,
@@ -688,6 +751,7 @@ const Checkout = () => {
         description: "Payment for Luxury Masterpiece",
         order_id: rzpOrder.id,
         handler: async function (response) {
+          paymentHandled = true;
           try {
             const verifyData = {
               razorpay_order_id: response.razorpay_order_id,
@@ -698,30 +762,37 @@ const Checkout = () => {
 
             await axiosInstance.post("/payment/verify", verifyData);
 
+            checkoutAttemptKeyRef.current = "";
             orderCompletedRef.current = true;
             setIsOrderSuccess(true);
             dispatch(clearCartOnLogout());
             toast.success("Payment Successful! Order Confirmed. 🎉");
-            navigate("/my-orders");
+            navigate("/my-orders", { replace: true });
           } catch (verifyError) {
             console.error("Razorpay Verification Error:", verifyError);
             toast.error(
               getErrorMessage(verifyError, "Payment Verification Failed!")
             );
+            isSubmittingRef.current = false;
             if (isMountedRef.current) setProcessingPayment(false);
           }
         },
         modal: {
           ondismiss: function () {
-            reportCheckoutDropoff({
-              stage: "RAZORPAY_DISMISSED",
-              method: "ONLINE",
-              reason:
-                "Customer closed Razorpay payment popup before completing payment",
-              phone: cleanAddress.phone,
-            });
-            toast.error("Payment window closed.");
+            if (paymentHandled) return;
+            isSubmittingRef.current = false;
             if (isMountedRef.current) setProcessingPayment(false);
+
+            if (!failureReported) {
+              reportCheckoutDropoff({
+                stage: "RAZORPAY_DISMISSED",
+                method: "ONLINE",
+                reason:
+                  "Customer closed Razorpay payment popup before completing payment",
+                phone: cleanAddress.phone,
+              });
+              toast.error("Payment window closed.");
+            }
           },
         },
         prefill: {
@@ -736,6 +807,7 @@ const Checkout = () => {
 
       const rzpWindow = new window.Razorpay(options);
       rzpWindow.on("payment.failed", function (response) {
+        failureReported = true;
         console.error("Payment Failed Reason:", response?.error?.description);
         reportCheckoutDropoff({
           stage: "PAYMENT_FAILED",
@@ -746,35 +818,40 @@ const Checkout = () => {
         toast.error(
           response?.error?.description || "Payment Failed or Cancelled!"
         );
-        if (isMountedRef.current) setProcessingPayment(false);
       });
       rzpWindow.open();
     } catch (error) {
+      isSubmittingRef.current = false;
       if (isMountedRef.current) setProcessingPayment(false);
       if (handleStockConflictError(error)) return;
       toast.error(getErrorMessage(error, "Failed to initiate payment."));
     }
   };
 
-  // 2. Final Order Execution (COD — 100% Untouched)
+  // 2. Final Order Execution (COD — Synced with Backend Idempotency Guard)
   const executeOrderPlacement = async (cleanAddress) => {
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    setProcessingPayment(true);
+
     try {
-      setProcessingPayment(true);
       const orderPayload = {
         shippingAddress: cleanAddress,
         paymentMethod: "COD",
         couponCode: appliedCoupon || null,
-        utrNumber: null,
+        idempotencyKey: getAttemptKey(),
       };
 
       await axiosInstance.post("/order/checkout", orderPayload);
+      checkoutAttemptKeyRef.current = "";
       orderCompletedRef.current = true;
       setIsOrderSuccess(true);
       dispatch(clearCartOnLogout());
 
       toast.success("Order Placed Successfully! 🎉");
-      navigate("/my-orders");
+      navigate("/my-orders", { replace: true });
     } catch (error) {
+      isSubmittingRef.current = false;
       if (isMountedRef.current) setProcessingPayment(false);
       if (handleStockConflictError(error)) return;
       toast.error(getErrorMessage(error, "Failed to process order."));
@@ -1490,7 +1567,11 @@ const Checkout = () => {
       {/* LUXERESIN PAY 6-DIGIT PIN MODAL */}
       <WalletPinModal
         isOpen={pinModalOpen}
-        onClose={() => setPinModalOpen(false)}
+        onClose={() => {
+          if (!processingPayment && !isSubmittingRef.current) {
+            setPinModalOpen(false);
+          }
+        }}
         mode={pinModalMode}
         amountInRupees={total}
         onConfirmPin={handleWalletCheckoutConfirm}
