@@ -4,28 +4,24 @@ import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import axiosInstance from '../services/axiosInstance';
 
+const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+
 const ForgotPassword = () => {
     const {
         register,
         handleSubmit,
         formState: { errors, isSubmitting },
-    } = useForm();
+    } = useForm({ mode: 'onTouched' });
 
-    const [mounted, setMounted] = useState(false);
     const [emailSent, setEmailSent] = useState(false);
     const [submittedEmail, setSubmittedEmail] = useState('');
     const [cooldown, setCooldown] = useState(0);
     const [resending, setResending] = useState(false);
-
-    // Smooth entry animation on mount
-    useEffect(() => {
-        const frameId = requestAnimationFrame(() => setMounted(true));
-        return () => cancelAnimationFrame(frameId);
-    }, []);
+    const [honeypot, setHoneypot] = useState('');
 
     // 60-second resend cooldown timer (spam & rate-limit protection)
     useEffect(() => {
-        if (cooldown <= 0) return;
+        if (cooldown <= 0) return undefined;
         const timer = setInterval(() => {
             setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
         }, 1000);
@@ -41,6 +37,12 @@ const ForgotPassword = () => {
     };
 
     const onSubmit = async (data) => {
+        // Silent bot honeypot trap (backend ko nahi bheja jata)
+        if (honeypot.trim() !== '') {
+            toast.error('Unable to process request. Please refresh and try again.');
+            return;
+        }
+
         try {
             const { cleanEmail, message } = await sendResetRequest(data.email);
             setSubmittedEmail(cleanEmail);
@@ -48,11 +50,19 @@ const ForgotPassword = () => {
             setCooldown(60);
             toast.success(message || 'Recovery link dispatched to your inbox.');
         } catch (error) {
+            const status = error?.response?.status;
             const errorMsg =
-                error.response?.data?.message ||
-                'Unable to process request right now. Please try again.';
+                status === 429
+                    ? error.response?.data?.message ||
+                      'Too many password reset requests. Please try again after 15 minutes.'
+                    : error.response?.data?.message ||
+                      'Unable to process request right now. Please try again.';
             toast.error(errorMsg);
         }
+    };
+
+    const handleFormSubmit = (e) => {
+        handleSubmit(onSubmit)(e);
     };
 
     const handleResend = async () => {
@@ -63,9 +73,13 @@ const ForgotPassword = () => {
             setCooldown(60);
             toast.success(message || 'A fresh recovery link has been sent.');
         } catch (error) {
+            const status = error?.response?.status;
             const errorMsg =
-                error.response?.data?.message ||
-                'Please wait a few minutes before requesting again.';
+                status === 429
+                    ? error.response?.data?.message ||
+                      'Too many requests. Please wait 15 minutes before trying again.'
+                    : error.response?.data?.message ||
+                      'Please wait a few minutes before requesting again.';
             toast.error(errorMsg);
         } finally {
             setResending(false);
@@ -73,105 +87,119 @@ const ForgotPassword = () => {
     };
 
     return (
-        <div className="min-h-screen relative flex items-center justify-center p-4 overflow-hidden group">
-
-            {/* FULL SCREEN HD ANIMATED RESIN BACKGROUND */}
-            <div className="absolute inset-0 z-0 overflow-hidden bg-black">
-                <img
-                    src="https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?q=100&w=2560&auto=format&fit=crop"
-                    alt="Luxury HD Resin Art"
-                    className="w-full h-full object-cover scale-110 opacity-85 contrast-125 saturate-[1.2] transition-all duration-[15000ms] ease-out group-hover:scale-125 group-hover:rotate-1 animate-[pulse_8s_ease-in-out_infinite]"
-                />
-                <div className="absolute inset-0 bg-gradient-to-b from-[#050505]/75 via-[#050505]/30 to-[#050505]/85" />
-                <div className="absolute inset-0 bg-[#D4AF37]/10 mix-blend-overlay pointer-events-none animate-pulse" />
+        <section className="relative w-full min-h-[calc(100vh-5rem)] flex items-center justify-center px-4 py-8 sm:py-10 overflow-hidden bg-gradient-to-br from-[#1B4B9C] via-[#346DC3] to-[#508AD9]">
+            {/* Isolated Ambient Glow Layer — Zero Layout Overflow */}
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+                <div className="absolute -top-24 -left-24 w-72 h-72 rounded-full bg-white/15 blur-3xl" />
+                <div className="absolute -bottom-24 -right-20 w-80 h-80 rounded-full bg-[#0F2752]/35 blur-3xl" />
             </div>
 
-            {/* 3D FLOATING GLASS CARD WITH SMOOTH ENTRY ANIMATION */}
-            <div
-                className={`relative z-10 w-full max-w-md bg-[#0a0a0a]/65 backdrop-blur-2xl rounded-2xl shadow-[0_10px_40px_rgba(0,0,0,0.85)] border border-white/10 hover:border-[#D4AF37]/50 hover:shadow-[0_20px_80px_rgba(212,175,55,0.28)] transition-all duration-700 ease-out transform-gpu p-8 sm:p-10 ${
-                    mounted
-                        ? 'opacity-100 translate-y-0 scale-100'
-                        : 'opacity-0 translate-y-8 scale-95'
-                }`}
-            >
-                {/* AMBIENT GOLD BACK GLOW */}
-                <div className="absolute -inset-1 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] rounded-2xl blur-xl opacity-0 hover:opacity-20 transition-opacity duration-700 pointer-events-none -z-10" />
+            {/* MAIN PORCELAIN GLASS CARD */}
+            <div className="relative z-10 w-full max-w-md bg-[#FFFDFB]/95 backdrop-blur-xl rounded-[28px] border border-white p-6 sm:p-8 text-[#462E25] shadow-[0_32px_70px_-18px_rgba(12,35,82,0.55),0_12px_30px_-12px_rgba(70,46,37,0.16)] overflow-hidden">
+                {/* Top Sky-to-Espresso Accent Strip */}
+                <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-[#1B4B9C] via-[#508AD9] to-[#462E25]" />
 
-                {/* MINI STEP INDICATOR */}
-                <div className="flex items-center justify-center gap-2 mb-7">
+                {/* MINI 3-STEP INDICATOR */}
+                <div className="flex items-center justify-center gap-2 mb-6">
                     <span
-                        className={`h-1.5 rounded-full transition-all duration-500 ${
-                            !emailSent ? 'w-8 bg-[#D4AF37] shadow-[0_0_10px_#D4AF37]' : 'w-3 bg-[#D4AF37]/40'
+                        className={`h-1.5 rounded-full transition-all duration-300 ${
+                            !emailSent ? 'w-8 bg-[#1B4B9C]' : 'w-3 bg-[#1B4B9C]/35'
                         }`}
                     />
                     <span
-                        className={`h-1.5 rounded-full transition-all duration-500 ${
-                            emailSent ? 'w-8 bg-[#D4AF37] shadow-[0_0_10px_#D4AF37]' : 'w-3 bg-white/15'
+                        className={`h-1.5 rounded-full transition-all duration-300 ${
+                            emailSent ? 'w-8 bg-[#1B4B9C]' : 'w-3 bg-[#2B5CA8]/20'
                         }`}
                     />
-                    <span className="h-1.5 w-3 rounded-full bg-white/15" />
+                    <span className="h-1.5 w-3 rounded-full bg-[#2B5CA8]/20" />
                 </div>
 
                 {!emailSent ? (
                     /* ================= VIEW 1: REQUEST RESET LINK ================= */
-                    <div className="relative z-20">
-                        {/* GOLDEN KEY EMBLEM */}
-                        <div className="flex justify-center mb-5">
-                            <div className="relative">
-                                <div className="absolute inset-0 rounded-full bg-[#D4AF37]/30 blur-md animate-pulse" />
-                                <div className="relative w-14 h-14 rounded-full bg-[#050505]/90 border border-[#D4AF37]/50 flex items-center justify-center shadow-[0_0_25px_rgba(212,175,55,0.25)]">
-                                    <svg
-                                        className="w-6 h-6 text-[#FCF6BA]"
-                                        fill="none"
-                                        viewBox="0 0 24 24"
-                                        stroke="currentColor"
-                                        strokeWidth={1.8}
-                                    >
-                                        <path
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            d="M15 7a4 4 0 11-7.75 1.38L3 12.63V16h3.37l1.13-1.13V13h2v-1.63l1.12-1.12A4 4 0 0115 7z"
-                                        />
-                                        <circle cx="15" cy="7" r="1" fill="currentColor" />
-                                    </svg>
-                                </div>
+                    <div>
+                        {/* KEY EMBLEM */}
+                        <div className="flex justify-center mb-4">
+                            <div className="w-13 h-13 rounded-2xl bg-[#E5EFFA] border border-[#2B5CA8]/20 flex items-center justify-center shadow-sm">
+                                <svg
+                                    className="w-6 h-6 text-[#1B4B9C]"
+                                    fill="none"
+                                    viewBox="0 0 24 24"
+                                    stroke="currentColor"
+                                    strokeWidth={1.9}
+                                >
+                                    <path
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        d="M15 7a4 4 0 11-7.75 1.38L3 12.63V16h3.37l1.13-1.13V13h2v-1.63l1.12-1.12A4 4 0 0115 7z"
+                                    />
+                                    <circle cx="15" cy="7" r="1" fill="currentColor" />
+                                </svg>
                             </div>
                         </div>
 
-                        <div className="text-center mb-8 space-y-2.5">
-                            <p className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.4em] drop-shadow-md">
-                                Vault Recovery
-                            </p>
-                            <h2 className="text-3xl sm:text-4xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] tracking-tight pb-1 drop-shadow-[0_5px_15px_rgba(212,175,55,0.4)]">
-                                Restore Your Key
-                            </h2>
-                            <p className="text-xs text-gray-300 font-medium leading-relaxed">
-                                Enter your registered email. We will send a secure 15-minute reset link.
+                        <div className="text-center mb-6 space-y-1.5">
+                            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#E5EFFA] border border-[#2B5CA8]/20">
+                                <span className="w-2 h-2 rounded-full bg-[#1B4B9C]" />
+                                <span className="text-[10px] font-black uppercase tracking-[0.22em] text-[#1B4B9C]">
+                                    Account Recovery
+                                </span>
+                            </div>
+                            <h1 className="text-2xl sm:text-3xl font-black text-[#462E25] tracking-tight">
+                                Forgot Password?
+                            </h1>
+                            <p className="text-xs font-medium text-[#462E25]/65 leading-relaxed">
+                                Enter your registered email. We&apos;ll send a secure one-time reset
+                                link valid for 15 minutes.
                             </p>
                         </div>
 
-                        <form onSubmit={handleSubmit(onSubmit)} className="space-y-6" noValidate>
-                            <div className="group/input relative">
-                                <label className="block text-[10px] font-black uppercase tracking-[0.2em] text-gray-300 mb-2 group-focus-within/input:text-[#D4AF37] transition-colors">
+                        <form onSubmit={handleFormSubmit} noValidate className="space-y-4">
+                            {/* Accessible Zero-Overflow Honeypot Field */}
+                            <div aria-hidden="true" className="sr-only">
+                                <label htmlFor="forgot_company_website">Company Website</label>
+                                <input
+                                    id="forgot_company_website"
+                                    name="company_website"
+                                    type="text"
+                                    tabIndex={-1}
+                                    autoComplete="off"
+                                    value={honeypot}
+                                    onChange={(e) => setHoneypot(e.target.value)}
+                                />
+                            </div>
+
+                            <div>
+                                <label
+                                    htmlFor="forgot-email"
+                                    className="block text-[10px] font-black uppercase tracking-[0.2em] text-[#462E25]/75 mb-1.5"
+                                >
                                     Registered Email
                                 </label>
                                 <input
+                                    id="forgot-email"
                                     type="email"
                                     autoComplete="email"
-                                    className={`w-full px-4 py-3.5 bg-[#050505]/80 border ${
-                                        errors.email ? 'border-red-500/80' : 'border-white/10'
-                                    } rounded-sm text-white placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-[#D4AF37] focus:border-[#D4AF37] hover:border-white/30 transition-all shadow-inner text-sm font-bold`}
+                                    spellCheck={false}
+                                    maxLength={254}
                                     placeholder="you@example.com"
+                                    className={`w-full px-4 py-2.5 bg-[#F4F8FD] border ${
+                                        errors.email
+                                            ? 'border-red-500 focus:ring-red-500/20'
+                                            : 'border-[#2B5CA8]/20 focus:border-[#2B5CA8] focus:ring-[#356EC4]/25'
+                                    } rounded-2xl text-[#462E25] placeholder-[#462E25]/40 focus:bg-[#FFFDFB] focus:outline-none focus:ring-2 transition-all text-sm font-semibold`}
                                     {...register('email', {
                                         required: 'Email address is required',
-                                        pattern: {
-                                            value: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
-                                            message: 'Please enter a valid email address',
+                                        validate: (val) => {
+                                            const clean = String(val || '').trim().toLowerCase();
+                                            return (
+                                                EMAIL_REGEX.test(clean) ||
+                                                'Please enter a valid email address'
+                                            );
                                         },
                                     })}
                                 />
                                 {errors.email && (
-                                    <p className="text-red-400 text-[10px] mt-1.5 font-bold uppercase tracking-wide">
+                                    <p className="text-red-600 text-[11px] mt-1 font-bold">
                                         {errors.email.message}
                                     </p>
                                 )}
@@ -180,63 +208,65 @@ const ForgotPassword = () => {
                             <button
                                 type="submit"
                                 disabled={isSubmitting}
-                                className="w-full relative overflow-hidden group/btn flex items-center justify-center gap-2 py-4 px-4 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-xs font-black uppercase tracking-widest rounded-sm focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-500 shadow-[0_0_20px_rgba(212,175,55,0.4)] hover:shadow-[0_0_40px_rgba(212,175,55,0.8)] cursor-pointer transform-gpu hover:scale-[1.03]"
+                                className="btn-sheen relative overflow-hidden w-full flex items-center justify-center gap-2 py-3 px-6 rounded-full bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-xs font-extrabold uppercase tracking-[0.2em] shadow-[0_14px_28px_-10px_rgba(16,32,68,0.5)] hover:-translate-y-0.5 transition-all duration-300 disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"
                             >
-                                <div className="absolute inset-0 w-full h-full bg-gradient-to-r from-transparent via-white/40 to-transparent -translate-x-full group-hover/btn:translate-x-full transition-transform duration-1000" />
                                 {isSubmitting && (
-                                    <span className="relative z-10 w-4 h-4 border-2 border-black/30 border-t-black rounded-full animate-spin" />
+                                    <span className="w-4 h-4 border-2 border-[#F7ECE6]/35 border-t-[#F7ECE6] rounded-full animate-spin" />
                                 )}
-                                <span className="relative z-10">
-                                    {isSubmitting ? 'Dispatching Link...' : 'Send Recovery Link'}
+                                <span>
+                                    {isSubmitting ? 'Sending Link...' : 'Send Recovery Link'}
                                 </span>
                             </button>
                         </form>
                     </div>
                 ) : (
                     /* ================= VIEW 2: EMAIL DISPATCHED CONFIRMATION ================= */
-                    <div className="relative z-20 text-center space-y-6">
+                    <div className="text-center space-y-5">
                         <div className="flex justify-center">
-                            <div className="relative">
-                                <div className="absolute inset-0 rounded-full bg-[#D4AF37]/35 blur-lg animate-pulse" />
-                                <div className="relative w-16 h-16 rounded-full bg-gradient-to-br from-[#BF953F]/20 to-[#050505] border border-[#D4AF37] flex items-center justify-center shadow-[0_0_30px_rgba(212,175,55,0.35)]">
-                                    <svg
-                                        className="w-8 h-8 text-[#FCF6BA]"
-                                        fill="none"
-                                        viewBox="0 0 24 24"
-                                        stroke="currentColor"
-                                        strokeWidth={2}
-                                    >
-                                        <path
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
-                                        />
-                                    </svg>
-                                </div>
+                            <div className="w-14 h-14 rounded-2xl bg-[#E5EFFA] border border-[#2B5CA8]/25 flex items-center justify-center shadow-sm">
+                                <svg
+                                    className="w-7 h-7 text-[#1B4B9C]"
+                                    fill="none"
+                                    viewBox="0 0 24 24"
+                                    stroke="currentColor"
+                                    strokeWidth={2}
+                                >
+                                    <path
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
+                                    />
+                                </svg>
                             </div>
                         </div>
 
-                        <div className="space-y-2">
-                            <p className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.4em]">
-                                Link Dispatched
-                            </p>
-                            <h2 className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728]">
+                        <div className="space-y-1.5">
+                            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200">
+                                <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                                <span className="text-[10px] font-black uppercase tracking-[0.22em] text-emerald-700">
+                                    Link Dispatched
+                                </span>
+                            </div>
+                            <h1 className="text-2xl sm:text-3xl font-black text-[#462E25] tracking-tight">
                                 Check Your Inbox
-                            </h2>
-                            <p className="text-xs text-gray-300 leading-relaxed">
+                            </h1>
+                            <p className="text-xs font-medium text-[#462E25]/70 leading-relaxed">
                                 If an account exists for{' '}
-                                <span className="text-[#FCF6BA] font-bold break-all">{submittedEmail}</span>, a
-                                one-time reset link has been sent.
+                                <span className="text-[#1B4B9C] font-extrabold break-all">
+                                    {submittedEmail}
+                                </span>
+                                , a one-time reset link has been sent.
                             </p>
                         </div>
 
-                        <div className="bg-[#050505]/70 border border-[#D4AF37]/25 rounded-lg p-4 text-left space-y-1.5">
-                            <p className="text-[11px] text-gray-300 flex items-center gap-2">
-                                <span className="w-1.5 h-1.5 rounded-full bg-[#D4AF37]" />
-                                Link expires automatically in <strong className="text-[#FCF6BA]">15 minutes</strong>.
+                        <div className="bg-[#F4F8FD] border border-[#2B5CA8]/15 rounded-2xl p-4 text-left space-y-2">
+                            <p className="text-xs font-medium text-[#462E25]/80 flex items-center gap-2">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#1B4B9C] shrink-0" />
+                                Link expires automatically in{' '}
+                                <strong className="text-[#462E25]">15 minutes</strong>.
                             </p>
-                            <p className="text-[11px] text-gray-400 flex items-center gap-2">
-                                <span className="w-1.5 h-1.5 rounded-full bg-gray-500" />
+                            <p className="text-xs font-medium text-[#462E25]/65 flex items-center gap-2">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#462E25]/40 shrink-0" />
                                 Check Spam or Promotions folder if not seen within 1 minute.
                             </p>
                         </div>
@@ -246,7 +276,7 @@ const ForgotPassword = () => {
                                 type="button"
                                 onClick={handleResend}
                                 disabled={cooldown > 0 || resending}
-                                className="w-full py-3.5 px-4 bg-[#050505]/80 border border-[#D4AF37]/40 hover:border-[#D4AF37] text-[#FCF6BA] text-xs font-black uppercase tracking-widest rounded-sm transition-all duration-300 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                                className="w-full py-3 px-6 rounded-full bg-[#F4F8FD] border border-[#2B5CA8]/30 hover:bg-[#E5EFFA] hover:border-[#1B4B9C] text-[#1B4B9C] text-xs font-extrabold uppercase tracking-[0.18em] transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                             >
                                 {resending
                                     ? 'Resending...'
@@ -261,7 +291,7 @@ const ForgotPassword = () => {
                                     setEmailSent(false);
                                     setCooldown(0);
                                 }}
-                                className="text-[11px] text-gray-400 hover:text-[#D4AF37] font-bold uppercase tracking-widest transition-colors cursor-pointer"
+                                className="text-xs font-extrabold text-[#462E25]/65 hover:text-[#1B4B9C] transition-colors cursor-pointer"
                             >
                                 Use a different email
                             </button>
@@ -269,20 +299,20 @@ const ForgotPassword = () => {
                     </div>
                 )}
 
-                {/* BACK TO LOGIN FOOTER */}
-                <div className="mt-8 text-center border-t border-white/10 pt-6 relative z-20">
+                {/* BACK TO LOGIN LINK */}
+                <div className="mt-6 text-center border-t border-[#462E25]/10 pt-4">
                     <Link
                         to="/login"
-                        className="inline-flex items-center gap-2 text-xs text-gray-300 hover:text-[#FCF6BA] font-bold tracking-wider transition-colors group/back"
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#462E25]/70 hover:text-[#1B4B9C] transition-colors group"
                     >
-                        <span className="transition-transform duration-300 group-hover/back:-translate-x-1 text-[#D4AF37]">
+                        <span className="transition-transform duration-300 group-hover:-translate-x-1 text-[#1B4B9C]">
                             &larr;
                         </span>
-                        Back to <span className="text-[#D4AF37] font-black">Vault Login</span>
+                        Back to <span className="text-[#1B4B9C] font-black">Sign In</span>
                     </Link>
                 </div>
             </div>
-        </div>
+        </section>
     );
 };
 

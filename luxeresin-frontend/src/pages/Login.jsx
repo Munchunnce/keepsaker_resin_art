@@ -1,147 +1,309 @@
+import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { useNavigate, useLocation, Link } from 'react-router-dom';
-import { useDispatch } from 'react-redux';
+import { useNavigate, useLocation, Link, Navigate } from 'react-router-dom';
+import { useDispatch, useSelector } from 'react-redux';
 import toast from 'react-hot-toast';
-import axiosInstance, { setAccessToken } from '../services/axiosInstance'; 
-import { verifyAuthStatus } from '../features/auth/authSlice'; 
+import axiosInstance, { setAccessToken } from '../services/axiosInstance';
+import { verifyAuthStatus } from '../features/auth/authSlice';
+
+const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+
+// Open-redirect guard: sirf safe internal paths allow honge
+const getSafeRedirectPath = (rawPath) => {
+    if (typeof rawPath !== 'string') return '/';
+    const trimmed = rawPath.trim();
+    if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/';
+    if (trimmed === '/login' || trimmed === '/register') return '/';
+    return trimmed;
+};
+
+const EyeIcon = ({ open }) =>
+    open ? (
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+            <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21"
+            />
+        </svg>
+    ) : (
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"
+            />
+        </svg>
+    );
 
 const Login = () => {
-    const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm();
     const navigate = useNavigate();
     const location = useLocation();
     const dispatch = useDispatch();
+    const { isAuthenticated } = useSelector((state) => state.auth || {});
 
-    const from = location.state?.from?.pathname || '/';
+    const {
+        register,
+        handleSubmit,
+        formState: { errors, isSubmitting },
+    } = useForm({ mode: 'onTouched' });
+
+    const [showPassword, setShowPassword] = useState(false);
+    const [honeypot, setHoneypot] = useState('');
+    const [restrictionAlert, setRestrictionAlert] = useState('');
+
+    const safeFrom = getSafeRedirectPath(location.state?.from?.pathname);
+
+    if (isAuthenticated) {
+        return <Navigate to={safeFrom} replace />;
+    }
 
     const onSubmit = async (data) => {
+        setRestrictionAlert('');
+
+        // Silent bot honeypot trap (backend ko nahi bheja jata)
+        if (honeypot.trim() !== '') {
+            toast.error('Unable to sign in right now. Please refresh and try again.');
+            return;
+        }
+
+        const cleanEmail = String(data.email || '').trim().toLowerCase();
+
         try {
             const response = await axiosInstance.post('/login', {
-                email: data.email,
-                password: data.password
+                email: cleanEmail,
+                password: data.password,
             });
 
-            const token = response.data.access_token;
-            setAccessToken(token);
+            const token = response.data?.access_token;
+            if (!token) {
+                throw new Error('Authentication token missing in server response.');
+            }
 
+            setAccessToken(token);
             await dispatch(verifyAuthStatus()).unwrap();
 
-            toast.success('Welcome back to The Vault! 💎');
-            navigate(from, { replace: true });
-
+            toast.success('Welcome back to LuxeResin Art!');
+            navigate(safeFrom, { replace: true });
         } catch (error) {
-            const errorMsg = error.response?.data?.message || 'Invalid keys to the vault.';
+            // Half-authenticated state se bachne ke liye memory token clear karo
+            setAccessToken(null);
+
+            const status = error?.response?.status;
+            const code = error?.response?.data?.code;
+            const serverMsg = error?.response?.data?.message;
+
+            if (status === 403 && code === 'ACCOUNT_RESTRICTED') {
+                const msg =
+                    serverMsg ||
+                    'Your account is currently restricted. Please contact LuxeResin Art support.';
+                setRestrictionAlert(msg);
+                toast.error(msg);
+                return;
+            }
+
+            const errorMsg =
+                status === 429
+                    ? serverMsg ||
+                      'Too many login attempts. Please wait a few minutes and try again.'
+                    : serverMsg || 'Invalid email or password. Please try again.';
             toast.error(errorMsg);
         }
     };
 
-    return (
-        <div className="min-h-screen relative flex items-center justify-center p-4 overflow-hidden group perspective-1000">
+    const handleFormSubmit = (e) => {
+        handleSubmit(onSubmit)(e);
+    };
 
-            {/* FULL SCREEN HD ANIMATED BACKGROUND WITH 3D HOVER */}
-            <div className="absolute inset-0 z-0 overflow-hidden bg-black">
-                <img 
-                    src="https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?q=100&w=2560&auto=format&fit=crop" 
-                    alt="Luxury HD Resin Art" 
-                    className="w-full h-full object-cover scale-110 opacity-85 contrast-125 saturate-[1.2] transition-all duration-[15000ms] ease-out group-hover:scale-125 group-hover:rotate-2 animate-[pulse_8s_ease-in-out_infinite]"
-                />
-                
-                {/* LIGHTER OVERLAYS */}
-                <div className="absolute inset-0 bg-gradient-to-b from-[#050505]/70 via-[#050505]/20 to-[#050505]/80 transition-opacity duration-1000 group-hover:opacity-80"></div>
-                <div className="absolute inset-0 bg-[#D4AF37]/10 mix-blend-overlay pointer-events-none animate-pulse"></div>
+    return (
+        <section className="relative w-full min-h-[calc(100vh-5rem)] flex items-center justify-center px-4 py-8 sm:py-10 overflow-hidden bg-gradient-to-br from-[#1B4B9C] via-[#346DC3] to-[#508AD9]">
+            {/* Isolated Ambient Glow Layer — Extra Scrollbar Rokne Ke Liye */}
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+                <div className="absolute -top-24 -left-24 w-72 h-72 rounded-full bg-white/15 blur-3xl" />
+                <div className="absolute -bottom-24 -right-20 w-80 h-80 rounded-full bg-[#0F2752]/35 blur-3xl" />
             </div>
 
-            {/* 3D FLOATING CENTERED FORM */}
-            <div className="relative z-10 w-full max-w-md bg-[#0a0a0a]/60 backdrop-blur-2xl rounded-2xl shadow-[0_10px_40px_rgba(0,0,0,0.8)] border border-white/10 hover:border-[#D4AF37]/50 hover:shadow-[0_20px_80px_rgba(212,175,55,0.3)] transition-all duration-500 transform-gpu hover:-translate-y-3 hover:scale-[1.02] p-8 sm:p-10">
-                
-                {/* BACK GLOW EFFECT */}
-                <div className="absolute -inset-1 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] rounded-2xl blur-xl opacity-0 hover:opacity-20 transition-opacity duration-700 pointer-events-none -z-10"></div>
+            {/* MAIN PORCELAIN GLASS CARD */}
+            <div className="relative z-10 w-full max-w-md bg-[#FFFDFB]/95 backdrop-blur-xl rounded-[28px] border border-white p-6 sm:p-8 text-[#462E25] shadow-[0_32px_70px_-18px_rgba(12,35,82,0.55),0_12px_30px_-12px_rgba(70,46,37,0.16)] overflow-hidden">
+                {/* Top Sky-to-Espresso Accent Strip */}
+                <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-[#1B4B9C] via-[#508AD9] to-[#462E25]" />
 
                 {/* HEADER */}
-                <div className="text-center mb-10 space-y-3 relative z-20">
-                    <p className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.4em] group-hover:tracking-[0.6em] transition-all duration-700 drop-shadow-md">Return to Excellence</p>
-                    <h2 className="text-4xl font-black text-transparent bg-clip-text bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] tracking-tight pb-1 drop-shadow-[0_5px_15px_rgba(212,175,55,0.4)]">
-                        Enter The Vault
-                    </h2>
-                    <p className="text-xs text-gray-200 font-medium tracking-wide drop-shadow-sm">
-                        Use your keys to access your curated collection.
+                <div className="text-center mb-6 space-y-1.5">
+                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#E5EFFA] border border-[#2B5CA8]/20">
+                        <span className="w-2 h-2 rounded-full bg-[#1B4B9C]" />
+                        <span className="text-[10px] font-black uppercase tracking-[0.22em] text-[#1B4B9C]">
+                            Collector Sign In
+                        </span>
+                    </div>
+                    <h1 className="text-2xl sm:text-3xl font-black text-[#462E25] tracking-tight">
+                        Welcome Back
+                    </h1>
+                    <p className="text-xs font-medium text-[#462E25]/65">
+                        Sign in to access your orders, wishlist vault, and LuxeResin Pay.
                     </p>
                 </div>
 
+                {/* ACCOUNT RESTRICTED BANNER (403) */}
+                {restrictionAlert && (
+                    <div
+                        role="alert"
+                        className="mb-4 p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold leading-relaxed"
+                    >
+                        {restrictionAlert}
+                    </div>
+                )}
+
                 {/* FORM */}
-                <form onSubmit={handleSubmit(onSubmit)} className="space-y-6 relative z-20">
-                    
-                    <div className="group/input relative">
-                        <label className="block text-[10px] font-black uppercase tracking-[0.2em] text-gray-300 mb-2 group-focus-within/input:text-[#D4AF37] transition-colors drop-shadow-md">
+                <form onSubmit={handleFormSubmit} noValidate className="space-y-4">
+                    {/* Accessible Zero-Overflow Honeypot Field */}
+                    <div aria-hidden="true" className="sr-only">
+                        <label htmlFor="login_company_website">Company Website</label>
+                        <input
+                            id="login_company_website"
+                            name="company_website"
+                            type="text"
+                            tabIndex={-1}
+                            autoComplete="off"
+                            value={honeypot}
+                            onChange={(e) => setHoneypot(e.target.value)}
+                        />
+                    </div>
+
+                    {/* EMAIL ADDRESS */}
+                    <div>
+                        <label
+                            htmlFor="login-email"
+                            className="block text-[10px] font-black uppercase tracking-[0.2em] text-[#462E25]/75 mb-1.5"
+                        >
                             Email Address
                         </label>
                         <input
+                            id="login-email"
                             type="email"
-                            className={`w-full px-4 py-3 bg-[#050505]/80 border ${errors.email ? 'border-red-500/80' : 'border-white/10'} rounded-sm text-white placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-[#D4AF37] focus:border-[#D4AF37] hover:border-white/30 transition-all shadow-inner text-sm font-bold`}
-                            placeholder="munchun@example.com"
-                            {...register('email', { required: 'Email is required' })}
+                            autoComplete="email"
+                            spellCheck={false}
+                            maxLength={254}
+                            placeholder="you@example.com"
+                            className={`w-full px-4 py-2.5 bg-[#F4F8FD] border ${
+                                errors.email
+                                    ? 'border-red-500 focus:ring-red-500/20'
+                                    : 'border-[#2B5CA8]/20 focus:border-[#2B5CA8] focus:ring-[#356EC4]/25'
+                            } rounded-2xl text-[#462E25] placeholder-[#462E25]/40 focus:bg-[#FFFDFB] focus:outline-none focus:ring-2 transition-all text-sm font-semibold`}
+                            {...register('email', {
+                                required: 'Email address is required',
+                                validate: (val) => {
+                                    const clean = String(val || '').trim().toLowerCase();
+                                    return (
+                                        EMAIL_REGEX.test(clean) ||
+                                        'Please enter a valid email address'
+                                    );
+                                },
+                            })}
                         />
-                        {errors.email && <p className="text-red-400 text-[10px] mt-1.5 font-bold uppercase tracking-wide drop-shadow-md">{errors.email.message}</p>}
+                        {errors.email && (
+                            <p className="text-red-600 text-[11px] mt-1 font-bold">
+                                {errors.email.message}
+                            </p>
+                        )}
                     </div>
 
-                    <div className="group/input relative">
-                        <div className="flex justify-between items-center mb-2">
-                            <label className="block text-[10px] font-black uppercase tracking-[0.2em] text-gray-300 group-focus-within/input:text-[#D4AF37] transition-colors drop-shadow-md">
+                    {/* PASSWORD */}
+                    <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                            <label
+                                htmlFor="login-password"
+                                className="block text-[10px] font-black uppercase tracking-[0.2em] text-[#462E25]/75"
+                            >
                                 Password
                             </label>
-                            <Link to="/forgot-password" className="text-[10px] font-bold text-gray-400 hover:text-[#D4AF37] transition-colors uppercase tracking-widest">
+                            <Link
+                                to="/forgot-password"
+                                className="text-[11px] font-extrabold text-[#1B4B9C] hover:text-[#462E25] hover:underline transition-colors"
+                            >
                                 Forgot password?
                             </Link>
                         </div>
-                        <input
-                            type="password"
-                            className={`w-full px-4 py-3 bg-[#050505]/80 border ${errors.password ? 'border-red-500/80' : 'border-white/10'} rounded-sm text-white placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-[#D4AF37] focus:border-[#D4AF37] hover:border-white/30 transition-all shadow-inner text-sm font-bold`}
-                            placeholder="••••••••"
-                            {...register('password', { required: 'Password is required' })}
-                        />
-                        {errors.password && <p className="text-red-400 text-[10px] mt-1.5 font-bold uppercase tracking-wide drop-shadow-md">{errors.password.message}</p>}
+                        <div className="relative">
+                            <input
+                                id="login-password"
+                                type={showPassword ? 'text' : 'password'}
+                                autoComplete="current-password"
+                                maxLength={72}
+                                placeholder="Enter your password"
+                                className={`w-full pl-4 pr-11 py-2.5 bg-[#F4F8FD] border ${
+                                    errors.password
+                                        ? 'border-red-500 focus:ring-red-500/20'
+                                        : 'border-[#2B5CA8]/20 focus:border-[#2B5CA8] focus:ring-[#356EC4]/25'
+                                } rounded-2xl text-[#462E25] placeholder-[#462E25]/40 focus:bg-[#FFFDFB] focus:outline-none focus:ring-2 transition-all text-sm font-semibold`}
+                                {...register('password', {
+                                    required: 'Password is required',
+                                    maxLength: {
+                                        value: 72,
+                                        message: 'Password cannot exceed 72 characters',
+                                    },
+                                })}
+                            />
+                            <button
+                                type="button"
+                                onClick={() => setShowPassword((prev) => !prev)}
+                                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                                className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-[#462E25]/60 hover:text-[#1B4B9C] cursor-pointer transition-colors"
+                            >
+                                <EyeIcon open={showPassword} />
+                            </button>
+                        </div>
+                        {errors.password && (
+                            <p className="text-red-600 text-[11px] mt-1 font-bold">
+                                {errors.password.message}
+                            </p>
+                        )}
                     </div>
 
                     {/* LEGAL CONSENT LINE */}
-                    <p className="text-[11px] text-gray-300 text-center leading-relaxed pt-1">
+                    <p className="text-[11px] font-medium text-[#462E25]/65 text-center leading-relaxed pt-1">
                         By signing in, you agree to LuxeResin Art&apos;s{' '}
                         <Link
                             to="/terms-and-conditions"
-                            className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                            className="text-[#1B4B9C] font-extrabold hover:underline"
                         >
                             Terms &amp; Conditions
                         </Link>{' '}
                         and{' '}
                         <Link
                             to="/privacy-policy"
-                            className="text-[#D4AF37] font-bold hover:text-[#FCF6BA] underline transition-colors"
+                            className="text-[#1B4B9C] font-extrabold hover:underline"
                         >
                             Privacy Policy
                         </Link>
                         .
                     </p>
 
+                    {/* SUBMIT CTA */}
                     <button
                         type="submit"
                         disabled={isSubmitting}
-                        className="w-full relative overflow-hidden group/btn flex justify-center py-4 px-4 bg-gradient-to-r from-[#BF953F] via-[#FCF6BA] to-[#B38728] text-black text-xs font-black uppercase tracking-widest rounded-sm focus:outline-none disabled:opacity-50 transition-all duration-500 shadow-[0_0_20px_rgba(212,175,55,0.4)] hover:shadow-[0_0_40px_rgba(212,175,55,0.8)] mt-4 cursor-pointer transform-gpu hover:scale-105"
+                        className="btn-sheen relative overflow-hidden w-full py-3 px-6 rounded-full bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-xs font-extrabold uppercase tracking-[0.2em] shadow-[0_14px_28px_-10px_rgba(16,32,68,0.5)] hover:-translate-y-0.5 transition-all duration-300 disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer mt-1"
                     >
-                        {/* Shimmer Effect */}
-                        <div className="absolute inset-0 w-full h-full bg-gradient-to-r from-transparent via-white/40 to-transparent -translate-x-full group-hover/btn:translate-x-full transition-transform duration-1000"></div>
-                        <span className="relative z-10">{isSubmitting ? 'Unlocking...' : 'Unlock Now'}</span>
+                        {isSubmitting ? 'Signing In...' : 'Sign In'}
                     </button>
                 </form>
 
                 {/* REGISTER LINK */}
-                <div className="mt-8 text-center border-t border-white/10 pt-6 relative z-20">
-                    <p className="text-xs text-gray-300 font-medium drop-shadow-sm">
-                        New to the Vault?{' '}
-                        <Link to="/register" className="text-[#D4AF37] font-black hover:text-[#FCF6BA] hover:underline transition-colors tracking-widest drop-shadow-[0_0_8px_rgba(212,175,55,0.6)]">
+                <div className="mt-6 text-center border-t border-[#462E25]/10 pt-4">
+                    <p className="text-xs font-medium text-[#462E25]/70">
+                        New to LuxeResin Art?{' '}
+                        <Link
+                            to="/register"
+                            className="text-[#1B4B9C] font-black hover:text-[#462E25] hover:underline transition-colors"
+                        >
                             Create an account
                         </Link>
                     </p>
                 </div>
             </div>
-        </div>
+        </section>
     );
 };
 
