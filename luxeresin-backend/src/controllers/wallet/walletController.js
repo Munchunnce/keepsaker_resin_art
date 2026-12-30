@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import Joi from 'joi';
-import { Wallet, WalletTransaction, User } from '../../models/index.js';
+import { Wallet, WalletTransaction, User, Order } from '../../models/index.js';
 import walletService from '../../services/walletService.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 import sendEmail from '../../utils/sendEmail.js';
@@ -14,9 +14,13 @@ const razorpayInstance = new Razorpay({
     key_secret: process.env.RAZORPAY_KEY_SECRET,
 });
 
-// RBI Closed-Loop Safe Limits (₹100 to ₹1,00,000 per top-up)
+// Concurrent GET /wallet calls par duplicate Razorpay API hits & ACID conflicts rokne ke liye
+const inFlightTopupReconciliations = new Map();
+
+// RBI Closed-Loop Safe Limits (₹100 to ₹1,00,000 per top-up, ₹2,00,000 max wallet balance)
 const MIN_TOPUP_RUPEES = 100;
 const MAX_TOPUP_RUPEES = 100000;
+const MAX_WALLET_BALANCE_RUPEES = 200000;
 
 const WEAK_PINS = new Set([
     '000000', '111111', '222222', '333333', '444444',
@@ -25,7 +29,11 @@ const WEAK_PINS = new Set([
     '121212', '112233', '111222', '123123', '000111',
 ]);
 
-const isWeakPin = (pin) => WEAK_PINS.has(pin) || /^(\d)\1{5}$/.test(pin);
+const isWeakPin = (pin) =>
+    WEAK_PINS.has(pin) ||
+    /^(\d)\1{5}$/.test(pin) ||
+    '0123456789'.includes(pin) ||
+    '9876543210'.includes(pin);
 
 const escapeHtml = (value = '') =>
     String(value)
@@ -34,6 +42,8 @@ const escapeHtml = (value = '') =>
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+
+const sanitizeSubject = (value = '') => String(value).replace(/[\r\n]+/g, ' ').trim();
 
 const safeTimingEqual = (a, b) => {
     if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
@@ -92,7 +102,9 @@ const dispatchTopupReceipt = ({
             dispatchEmailAsync(
                 {
                     email: user.email,
-                    subject: `LuxeResin Pay Receipt: Rs. ${amountAdded} Credited (${safePaymentId})`,
+                    subject: sanitizeSubject(
+                        `LuxeResin Pay Receipt: Rs. ${amountAdded} Credited (${razorpayPaymentId || 'N/A'})`
+                    ),
                     message: `
                         <div style="font-family: Arial, sans-serif; max-width: 520px; margin: auto; padding: 20px; border: 1px solid #D4AF37; border-radius: 10px;">
                             <h2 style="color: #D4AF37; text-align: center;">LuxeResin Pay</h2>
@@ -114,9 +126,11 @@ const dispatchTopupReceipt = ({
         });
 };
 
-// Auto-Reconcile Pending Top-Ups (Tab close / network drop protection)
+// Auto-Reconcile Pending Top-Ups (Single-Flight Protected — Tab close / network drop recovery)
 const reconcileUserPendingTopups = async (userId, io) => {
     try {
+        if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) return;
+
         const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
         const thirtyMinutesAgo = new Date(Date.now() - 30 * 60 * 1000);
 
@@ -129,69 +143,91 @@ const reconcileUserPendingTopups = async (userId, io) => {
         })
             .sort({ createdAt: -1 })
             .limit(5)
-            .lean();
+            .lean()
+            .maxTimeMS(3000);
 
         if (!pendingTxns.length) return;
 
         await Promise.allSettled(
-            pendingTxns.map(async (tx) => {
-                try {
-                    const paymentsRes = await razorpayInstance.orders.fetchPayments(tx.razorpayOrderId);
-                    const items = Array.isArray(paymentsRes?.items) ? paymentsRes.items : [];
-                    const capturedPayment = items.find(
-                        (p) =>
-                            p?.status === 'captured' &&
-                            (!p.currency || String(p.currency).toUpperCase() === 'INR') &&
-                            Number.isSafeInteger(Number(p.amount)) &&
-                            Number(p.amount) > 0
-                    );
+            pendingTxns.map((tx) => {
+                const lockKey = tx.razorpayOrderId;
+                if (inFlightTopupReconciliations.has(lockKey)) {
+                    return inFlightTopupReconciliations.get(lockKey);
+                }
 
-                    if (capturedPayment) {
-                        const result = await walletService.completeTopup({
-                            razorpayOrderId: tx.razorpayOrderId,
-                            razorpayPaymentId: capturedPayment.id,
-                            expectedAmountInPaise: Number(capturedPayment.amount),
-                            source: 'AUTO_RECONCILE',
-                            userId,
-                        });
+                const task = (async () => {
+                    try {
+                        const paymentsRes = await razorpayInstance.orders.fetchPayments(
+                            tx.razorpayOrderId
+                        );
+                        const items = Array.isArray(paymentsRes?.items) ? paymentsRes.items : [];
+                        const capturedPayment = items.find(
+                            (p) =>
+                                p?.status === 'captured' &&
+                                (!p.currency || String(p.currency).toUpperCase() === 'INR') &&
+                                Number.isSafeInteger(Number(p.amount)) &&
+                                Number(p.amount) > 0
+                        );
 
-                        if (!result.alreadyProcessed) {
-                            const formattedWallet = formatWalletResponse(result.wallet);
+                        if (capturedPayment) {
+                            const result = await walletService.completeTopup({
+                                razorpayOrderId: tx.razorpayOrderId,
+                                razorpayPaymentId: capturedPayment.id,
+                                expectedAmountInPaise: Number(capturedPayment.amount),
+                                source: 'AUTO_RECONCILE',
+                                userId,
+                            });
 
-                            if (io) {
-                                io.to(`user_${userId.toString()}`).emit('wallet-balance-updated', {
-                                    wallet: formattedWallet,
+                            if (!result.alreadyProcessed) {
+                                const formattedWallet = formatWalletResponse(result.wallet);
+
+                                if (io) {
+                                    io.to(`user_${userId.toString()}`).emit(
+                                        'wallet-balance-updated',
+                                        {
+                                            wallet: formattedWallet,
+                                        }
+                                    );
+                                }
+
+                                dispatchTopupReceipt({
+                                    userId,
+                                    amountInPaise: result.transaction.amountInPaise,
+                                    balanceInRupees: formattedWallet.balanceInRupees,
+                                    razorpayPaymentId: capturedPayment.id,
                                 });
                             }
-
-                            dispatchTopupReceipt({
-                                userId,
-                                amountInPaise: result.transaction.amountInPaise,
-                                balanceInRupees: formattedWallet.balanceInRupees,
-                                razorpayPaymentId: capturedPayment.id,
-                            });
+                            return;
                         }
-                        return;
-                    }
 
-                    // 30 min se purane failed/abandoned orders ko DB mein FAILED mark karein
-                    const hasPendingAuth = items.some((p) =>
-                        ['created', 'authorized'].includes(p?.status)
-                    );
-                    if (!hasPendingAuth && new Date(tx.createdAt) < thirtyMinutesAgo) {
-                        await WalletTransaction.updateOne(
-                            { _id: tx._id, status: 'PENDING' },
-                            {
-                                $set: {
-                                    status: 'FAILED',
-                                    'metadata.failureReason': 'Payment failed or abandoned at gateway',
-                                },
-                            }
+                        // 30 min se purane failed/abandoned orders ko DB mein FAILED mark karein
+                        const hasPendingAuth = items.some((p) =>
+                            ['created', 'authorized'].includes(p?.status)
                         );
+                        if (!hasPendingAuth && new Date(tx.createdAt) < thirtyMinutesAgo) {
+                            await WalletTransaction.updateOne(
+                                { _id: tx._id, status: 'PENDING' },
+                                {
+                                    $set: {
+                                        status: 'FAILED',
+                                        'metadata.failureReason':
+                                            'Payment failed or abandoned at gateway',
+                                    },
+                                }
+                            );
+                        }
+                    } catch (err) {
+                        console.error(
+                            `⚠️ Auto-reconcile skipped for ${tx.razorpayOrderId}:`,
+                            err.message
+                        );
+                    } finally {
+                        inFlightTopupReconciliations.delete(lockKey);
                     }
-                } catch (err) {
-                    console.error(`⚠️ Auto-reconcile skipped for ${tx.razorpayOrderId}:`, err.message);
-                }
+                })();
+
+                inFlightTopupReconciliations.set(lockKey, task);
+                return task;
             })
         );
     } catch (err) {
@@ -242,9 +278,13 @@ const walletController = {
                 filter.type = req.query.type;
             }
             if (
-                ['TOPUP', 'ORDER_PAYMENT', 'BESPOKE_PAYMENT', 'ORDER_REFUND', 'ADMIN_ADJUSTMENT'].includes(
-                    req.query.category
-                )
+                [
+                    'TOPUP',
+                    'ORDER_PAYMENT',
+                    'BESPOKE_PAYMENT',
+                    'ORDER_REFUND',
+                    'ADMIN_ADJUSTMENT',
+                ].includes(req.query.category)
             ) {
                 filter.category = req.query.category;
             }
@@ -254,8 +294,9 @@ const walletController = {
                     .sort({ createdAt: -1 })
                     .skip(skip)
                     .limit(limit)
-                    .lean(),
-                WalletTransaction.countDocuments(filter),
+                    .lean()
+                    .maxTimeMS(4000),
+                WalletTransaction.countDocuments(filter).maxTimeMS(4000),
             ]);
 
             return res.status(200).json({
@@ -275,7 +316,7 @@ const walletController = {
                 meta: {
                     total,
                     currentPage: page,
-                    totalPages: Math.ceil(total / limit),
+                    totalPages: Math.max(1, Math.ceil(total / limit)),
                     limit,
                 },
             });
@@ -303,7 +344,7 @@ const walletController = {
         if (isWeakPin(value.newPin)) {
             return next(
                 CustomErrorHandler.badRequest(
-                    'Please choose a stronger 6-digit PIN (avoid 123456 or repeated digits).'
+                    'Please choose a stronger 6-digit PIN (avoid sequential or repeated digits).'
                 )
             );
         }
@@ -324,8 +365,9 @@ const walletController = {
         }
     },
 
-    // 3B. FORGOT PIN STEP 1: SEND 6-DIGIT OTP TO REGISTERED EMAIL
+    // 3B. FORGOT PIN STEP 1: SEND 6-DIGIT OTP TO REGISTERED EMAIL (Rollback on Send Failure)
     async requestForgotPinOtp(req, res, next) {
+        let generatedRawOtp = null;
         try {
             const user = await User.findById(req.user._id).select('full_name name email').lean();
             if (!user?.email) {
@@ -337,6 +379,7 @@ const walletController = {
             const { rawOtp, expiryMinutes } = await walletService.generatePinResetOtp(
                 req.user._id
             );
+            generatedRawOtp = rawOtp;
 
             const safeName = escapeHtml(user.full_name || user.name || 'Collector');
             const safeOtp = escapeHtml(rawOtp);
@@ -366,6 +409,13 @@ const walletController = {
                 message: `6-digit OTP sent to ${maskEmail(user.email)}. Valid for ${expiryMinutes} minutes.`,
             });
         } catch (err) {
+            // Email fail hone par unsent OTP + 60s cooldown cleanly roll back karein
+            if (generatedRawOtp) {
+                await walletService.clearPinResetOtp({
+                    userId: req.user._id,
+                    expectedOtp: generatedRawOtp,
+                });
+            }
             return next(err);
         }
     },
@@ -389,7 +439,7 @@ const walletController = {
         if (isWeakPin(value.newPin)) {
             return next(
                 CustomErrorHandler.badRequest(
-                    'Please choose a stronger 6-digit PIN (avoid 123456 or repeated digits).'
+                    'Please choose a stronger 6-digit PIN (avoid sequential or repeated digits).'
                 )
             );
         }
@@ -471,6 +521,20 @@ const walletController = {
             }
 
             const amountInPaise = value.amountInRupees * 100;
+            const maxBalanceInPaise = MAX_WALLET_BALANCE_RUPEES * 100;
+
+            if (Number(wallet.balanceInPaise || 0) + amountInPaise > maxBalanceInPaise) {
+                const maxAllowedAdd = Math.max(
+                    0,
+                    Math.floor((maxBalanceInPaise - Number(wallet.balanceInPaise || 0)) / 100)
+                );
+                return next(
+                    CustomErrorHandler.badRequest(
+                        `Wallet balance cannot exceed ₹${MAX_WALLET_BALANCE_RUPEES.toLocaleString('en-IN')}. Maximum you can add right now is ₹${maxAllowedAdd.toLocaleString('en-IN')}.`
+                    )
+                );
+            }
+
             const receiptId = `lrpay_${req.user._id.toString().slice(-6)}_${Date.now().toString().slice(-8)}`;
 
             const razorpayOrder = await razorpayInstance.orders.create({
@@ -547,7 +611,9 @@ const walletController = {
                 .digest('hex');
 
             if (!safeTimingEqual(expectedSignature, razorpay_signature.toLowerCase())) {
-                return next(CustomErrorHandler.badRequest('Invalid Razorpay signature! Top-up rejected.'));
+                return next(
+                    CustomErrorHandler.badRequest('Invalid Razorpay signature! Top-up rejected.')
+                );
             }
 
             const result = await walletService.completeTopup({
@@ -591,7 +657,7 @@ const walletController = {
         }
     },
 
-    // 6. UNIFIED RAZORPAY SERVER-TO-SERVER WEBHOOK (payment.captured + order.paid backup)
+    // 6. UNIFIED RAZORPAY SERVER-TO-SERVER WEBHOOK (DB-Bound Anti-Notes-Spoofing Routing)
     async handleRazorpayWebhook(req, res) {
         try {
             const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
@@ -646,7 +712,11 @@ const walletController = {
             }
 
             // Cross-check payment.order_id vs order.id agar dono present hain
-            if (paymentEntity?.order_id && orderEntity?.id && paymentEntity.order_id !== orderEntity.id) {
+            if (
+                paymentEntity?.order_id &&
+                orderEntity?.id &&
+                paymentEntity.order_id !== orderEntity.id
+            ) {
                 console.warn('⚠️ Webhook order_id mismatch between payment and order entity');
                 return res.status(200).json({ status: 'ignored' });
             }
@@ -664,17 +734,16 @@ const walletController = {
                 return res.status(200).json({ status: 'ignored' });
             }
 
-            const notes =
-                paymentEntity?.notes &&
-                typeof paymentEntity.notes === 'object' &&
-                Object.keys(paymentEntity.notes).length > 0
-                    ? paymentEntity.notes
-                    : orderEntity?.notes || {};
-
-            const paymentType = notes?.type;
             const io = req.app.get('io');
 
-            if (paymentType === 'WALLET_TOPUP') {
+            // SECURITY: Client-mutable paymentEntity.notes par blindly trust mat karein —
+            // pehle server-generated razorpayOrderId se exact DB record verify karein
+            const [isWalletTopup, isStandardOrder] = await Promise.all([
+                WalletTransaction.exists({ razorpayOrderId }).maxTimeMS(2500),
+                Order.exists({ razorpayOrderId }).maxTimeMS(2500),
+            ]);
+
+            if (isWalletTopup) {
                 const result = await walletService.completeTopup({
                     razorpayOrderId,
                     razorpayPaymentId,
@@ -699,24 +768,35 @@ const walletController = {
                         razorpayPaymentId,
                     });
                 }
-            } else if (paymentType === 'STANDARD_ORDER') {
+            } else if (isStandardOrder) {
+                // Strictly bind via server-stored razorpayOrderId (orderId: null prevents notes.orderId spoofing)
                 await finalizeStandardOrderPayment({
-                    orderId: notes?.orderId || null,
+                    orderId: null,
                     razorpayOrderId,
                     razorpayPaymentId,
                     expectedAmountInPaise,
                     io,
                     source: 'RAZORPAY_WEBHOOK',
                 });
-            } else if (paymentType === 'BESPOKE_COMMISSION') {
-                await finalizeBespokePayment({
-                    customArtId: notes?.customArtId || null,
-                    razorpayOrderId,
-                    razorpayPaymentId,
-                    expectedAmountInPaise,
-                    io,
-                    source: 'RAZORPAY_WEBHOOK',
-                });
+            } else {
+                // Prefer server-created orderEntity.notes over client-mutable paymentEntity.notes
+                const trustedNotes =
+                    orderEntity?.notes &&
+                    typeof orderEntity.notes === 'object' &&
+                    Object.keys(orderEntity.notes).length > 0
+                        ? orderEntity.notes
+                        : paymentEntity?.notes || {};
+
+                if (trustedNotes?.type === 'BESPOKE_COMMISSION') {
+                    await finalizeBespokePayment({
+                        customArtId: null,
+                        razorpayOrderId,
+                        razorpayPaymentId,
+                        expectedAmountInPaise,
+                        io,
+                        source: 'RAZORPAY_WEBHOOK',
+                    });
+                }
             }
 
             return res.status(200).json({ status: 'ok' });
@@ -775,7 +855,9 @@ const walletController = {
 
             return res.status(200).json({
                 success: true,
-                message: value.isFrozen ? 'Wallet frozen successfully.' : 'Wallet unfrozen successfully.',
+                message: value.isFrozen
+                    ? 'Wallet frozen successfully.'
+                    : 'Wallet unfrozen successfully.',
                 data: formattedWallet,
             });
         } catch (err) {
@@ -797,7 +879,10 @@ const walletController = {
             const status = String(req.query.status || 'ALL').toUpperCase();
 
             // Admin accounts ko vault control aur float metrics se bahar rakhein
-            const adminUsers = await User.find({ role: { $regex: /^admin$/i } }).select('_id').lean();
+            const adminUsers = await User.find({ role: { $regex: /^admin$/i } })
+                .select('_id')
+                .lean()
+                .maxTimeMS(2500);
             const adminIds = adminUsers.map((u) => u._id);
             const adminIdSet = new Set(adminIds.map((id) => id.toString()));
 
@@ -817,7 +902,9 @@ const walletController = {
                     ],
                 })
                     .select('_id')
-                    .lean();
+                    .limit(500)
+                    .lean()
+                    .maxTimeMS(3000);
 
                 const userIds = matchedUsers.map((u) => u._id);
                 if (mongoose.Types.ObjectId.isValid(search) && !adminIdSet.has(search)) {
@@ -831,8 +918,10 @@ const walletController = {
                     .populate('user', 'full_name email role')
                     .sort({ balanceInPaise: -1, updatedAt: -1 })
                     .skip(skip)
-                    .limit(limit),
-                Wallet.countDocuments(filter),
+                    .limit(limit)
+                    .lean()
+                    .maxTimeMS(4000),
+                Wallet.countDocuments(filter).maxTimeMS(4000),
                 Wallet.aggregate([
                     { $match: baseCustomerMatch },
                     {
@@ -883,10 +972,10 @@ const walletController = {
         }
 
         try {
-            const wallet = await Wallet.findOne({ user: req.params.userId }).populate(
-                'user',
-                'full_name name email'
-            );
+            const wallet = await Wallet.findOne({ user: req.params.userId })
+                .populate('user', 'full_name name email')
+                .lean()
+                .maxTimeMS(3000);
             if (!wallet) {
                 return next(CustomErrorHandler.notFound('User wallet not found.'));
             }
@@ -917,11 +1006,12 @@ const walletController = {
                     .select('_id category amountInPaise razorpayOrderId idempotencyKey updatedAt')
                     .sort({ updatedAt: 1 })
                     .limit(20)
-                    .lean(),
+                    .lean()
+                    .maxTimeMS(3000),
                 WalletTransaction.countDocuments({
                     wallet: wallet._id,
                     status: 'PENDING',
-                }),
+                }).maxTimeMS(3000),
             ]);
 
             const agg = aggResult[0] || {};

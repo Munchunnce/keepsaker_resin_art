@@ -21,7 +21,11 @@ const WEAK_PINS = new Set([
     '121212', '112233', '111222', '123123', '000111',
 ]);
 
-const isWeakPin = (pin) => WEAK_PINS.has(pin) || /^(\d)\1{5}$/.test(pin);
+const isWeakPin = (pin) =>
+    WEAK_PINS.has(pin) ||
+    /^(\d)\1{5}$/.test(pin) ||
+    '0123456789'.includes(pin) ||
+    '9876543210'.includes(pin);
 
 const assertValidPinFormat = (pin, label = 'PIN') => {
     const normalized = String(pin ?? '');
@@ -101,7 +105,7 @@ const walletService = {
 
         if (isWeakPin(cleanNewPin)) {
             throw CustomErrorHandler.badRequest(
-                'Please choose a stronger 6-digit PIN (avoid 123456 or repeated digits).'
+                'Please choose a stronger 6-digit PIN (avoid sequential or repeated digits).'
             );
         }
 
@@ -118,7 +122,9 @@ const walletService = {
             );
         }
 
-        if (wallet.pinSet) {
+        const expectedPinSetState = Boolean(wallet.pinSet);
+
+        if (expectedPinSetState) {
             if (!currentPin) {
                 throw CustomErrorHandler.badRequest(
                     'Current 6-digit PIN is required to change PIN.'
@@ -135,9 +141,9 @@ const walletService = {
 
         const newPinHash = await bcrypt.hash(cleanNewPin, SALT_ROUNDS);
 
-        // Atomic update: stale document overwrite aur freeze race dono se safe
+        // Atomic update: concurrent first-time setup overwrite aur freeze race dono se safe
         const updated = await Wallet.findOneAndUpdate(
-            { _id: wallet._id, isFrozen: false },
+            { _id: wallet._id, isFrozen: false, pinSet: expectedPinSetState },
             {
                 $set: {
                     pinHash: newPinHash,
@@ -151,7 +157,7 @@ const walletService = {
 
         if (!updated) {
             throw CustomErrorHandler.forbidden(
-                'Your LuxeResin Pay wallet is frozen. Please contact support.'
+                'Wallet state changed or wallet is frozen. Please refresh and try again.'
             );
         }
 
@@ -296,6 +302,23 @@ const walletService = {
         };
     },
 
+    // 4B. ROLLBACK UNSENT OTP (Email delivery fail hone par false 60s cooldown & stale OTP clear karein)
+    async clearPinResetOtp({ userId, expectedOtp }) {
+        if (!userId || !expectedOtp) return;
+        const expectedHash = hashOtp(userId, expectedOtp);
+        await Wallet.updateOne(
+            { user: userId, pinResetOtpHash: expectedHash },
+            {
+                $set: {
+                    pinResetOtpHash: null,
+                    pinResetOtpExpiresAt: null,
+                    pinResetOtpAttempts: 0,
+                    pinResetLastSentAt: null,
+                },
+            }
+        ).catch(() => {});
+    },
+
     // 5. FORGOT PIN STEP 2: VERIFY OTP & ATOMIC ONE-TIME PIN RESET
     async verifyOtpAndResetPin({ userId, otp, newPin }) {
         const cleanOtp = assertValidPinFormat(otp, 'OTP');
@@ -303,7 +326,7 @@ const walletService = {
 
         if (isWeakPin(cleanNewPin)) {
             throw CustomErrorHandler.badRequest(
-                'Please choose a stronger 6-digit PIN (avoid 123456 or repeated digits).'
+                'Please choose a stronger 6-digit PIN (avoid sequential or repeated digits).'
             );
         }
 
@@ -561,7 +584,7 @@ const walletService = {
         });
     },
 
-    // 7. ACID ATOMIC DEBIT FOR CHECKOUT (Deadlock-Free + Cross-User IDOR Protected)
+    // 7. ACID ATOMIC DEBIT FOR CHECKOUT (Deadlock-Free + Cross-User & Cross-Type IDOR Protected)
     async debitWallet({
         userId,
         amountInPaise,
@@ -609,6 +632,11 @@ const walletService = {
                     if (existingTx.user.toString() !== userId.toString()) {
                         throw CustomErrorHandler.forbidden('Idempotency key conflict.');
                     }
+                    if (existingTx.type !== 'DEBIT') {
+                        throw CustomErrorHandler.badRequest(
+                            'Idempotency key already bound to a different transaction type.'
+                        );
+                    }
                     if (existingTx.status === 'COMPLETED') {
                         if (existingTx.amountInPaise !== amountInPaise) {
                             throw CustomErrorHandler.badRequest(
@@ -621,6 +649,9 @@ const walletService = {
                             transaction: existingTx,
                         };
                     }
+                    throw CustomErrorHandler.badRequest(
+                        'A transaction with this idempotency key is already in progress.'
+                    );
                 }
 
                 const updatedWallet = await Wallet.findOneAndUpdate(
@@ -678,6 +709,7 @@ const walletService = {
                 const existing = await WalletTransaction.findOne({ idempotencyKey });
                 if (
                     existing?.status === 'COMPLETED' &&
+                    existing.type === 'DEBIT' &&
                     existing.user.toString() === userId.toString() &&
                     existing.amountInPaise === amountInPaise
                 ) {
@@ -689,7 +721,7 @@ const walletService = {
         }
     },
 
-    // 8. ACID INSTANT REFUND TO WALLET (Deadlock-Free + Cross-User IDOR Protected)
+    // 8. ACID INSTANT REFUND TO WALLET (Deadlock-Free + Cross-User & Cross-Type IDOR Protected)
     async creditRefundToWallet({
         userId,
         amountInPaise,
@@ -725,13 +757,26 @@ const walletService = {
                     if (existingTx.user.toString() !== userId.toString()) {
                         throw CustomErrorHandler.forbidden('Idempotency key conflict.');
                     }
+                    if (existingTx.type !== 'CREDIT' || existingTx.category !== 'ORDER_REFUND') {
+                        throw CustomErrorHandler.badRequest(
+                            'Idempotency key already bound to a different transaction type.'
+                        );
+                    }
                     if (existingTx.status === 'COMPLETED') {
+                        if (existingTx.amountInPaise !== amountInPaise) {
+                            throw CustomErrorHandler.badRequest(
+                                'Refund idempotency key reused with a different amount.'
+                            );
+                        }
                         return {
                             alreadyProcessed: true,
                             wallet,
                             transaction: existingTx,
                         };
                     }
+                    throw CustomErrorHandler.badRequest(
+                        'A refund with this idempotency key is already in progress.'
+                    );
                 }
 
                 const updatedWallet = await Wallet.findOneAndUpdate(
@@ -783,7 +828,10 @@ const walletService = {
                 const existing = await WalletTransaction.findOne({ idempotencyKey });
                 if (
                     existing?.status === 'COMPLETED' &&
-                    existing.user.toString() === userId.toString()
+                    existing.type === 'CREDIT' &&
+                    existing.category === 'ORDER_REFUND' &&
+                    existing.user.toString() === userId.toString() &&
+                    existing.amountInPaise === amountInPaise
                 ) {
                     const freshWallet = await Wallet.findOne({ user: userId });
                     return { alreadyProcessed: true, wallet: freshWallet, transaction: existing };

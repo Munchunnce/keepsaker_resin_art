@@ -11,7 +11,12 @@ const stripSensitiveWalletFields = (_doc, ret) => {
 
 const safeNonNegativeIntValidator = {
     validator: (v) => Number.isSafeInteger(v) && v >= 0,
-    message: '{PATH} must be a non-negative safe integer in paise.'
+    message: '{PATH} must be a non-negative safe integer in paise.',
+};
+
+const safeNonNegativeCountValidator = {
+    validator: (v) => Number.isSafeInteger(v) && v >= 0,
+    message: '{PATH} must be a non-negative safe integer.',
 };
 
 const walletSchema = new mongoose.Schema(
@@ -21,7 +26,7 @@ const walletSchema = new mongoose.Schema(
             ref: 'User',
             required: true,
             unique: true,
-            immutable: true
+            immutable: true,
         },
         // 100% Safe Integer Paise Storage (₹500 = 50000) -> Zero JS floating-point bugs
         balanceInPaise: {
@@ -29,79 +34,79 @@ const walletSchema = new mongoose.Schema(
             required: true,
             default: 0,
             min: 0,
-            validate: safeNonNegativeIntValidator
+            validate: safeNonNegativeIntValidator,
         },
         // 6-Digit Security PIN (bcrypt salt rounds: 12)
         pinHash: {
             type: String,
             default: null,
-            select: false // Normal queries mein kabhi leak nahi hoga
+            select: false, // Normal queries mein kabhi leak nahi hoga
         },
         pinSet: {
             type: Boolean,
-            default: false
+            default: false,
         },
         failedPinAttempts: {
             type: Number,
             default: 0,
             min: 0,
-            validate: safeNonNegativeIntValidator
+            validate: safeNonNegativeCountValidator,
         },
         pinLockedUntil: {
             type: Date,
-            default: null
+            default: null,
         },
         // Email OTP Forgot-PIN Security Fields (Zero Plaintext Storage)
         pinResetOtpHash: {
             type: String,
             default: null,
-            select: false
+            select: false,
         },
         pinResetOtpExpiresAt: {
             type: Date,
             default: null,
-            select: false
+            select: false,
         },
         pinResetOtpAttempts: {
             type: Number,
             default: 0,
             min: 0,
-            select: false
+            select: false,
         },
         pinResetLastSentAt: {
             type: Date,
             default: null,
-            select: false
+            select: false,
         },
         // Admin Kill-Switch (Suspicious activity par wallet instant freeze)
         isFrozen: {
             type: Boolean,
-            default: false
+            default: false,
         },
         frozenReason: {
             type: String,
             trim: true,
             maxLength: 200,
-            default: ''
+            default: '',
         },
         // Audit Aggregates
         lifetimeCreditedInPaise: {
             type: Number,
             default: 0,
             min: 0,
-            validate: safeNonNegativeIntValidator
+            validate: safeNonNegativeIntValidator,
         },
         lifetimeDebitedInPaise: {
             type: Number,
             default: 0,
             min: 0,
-            validate: safeNonNegativeIntValidator
-        }
+            validate: safeNonNegativeIntValidator,
+        },
     },
     {
         timestamps: true,
         toJSON: { transform: stripSensitiveWalletFields },
-        toObject: { transform: stripSensitiveWalletFields }
+        toObject: { transform: stripSensitiveWalletFields },
     }
 );
 
