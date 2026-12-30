@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
+import { Link } from "react-router-dom";
 import { useSelector } from "react-redux";
 import toast from "react-hot-toast";
 import axiosInstance from "../../services/axiosInstance.js";
@@ -163,6 +164,8 @@ const ProductReviews = ({ productId }) => {
   const [reviewToDelete, setReviewToDelete] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const [lightboxImage, setLightboxImage] = useState(null);
+  const [checkingEligibility, setCheckingEligibility] = useState(false);
+  const [eligibilityModal, setEligibilityModal] = useState(null);
 
   // Admin Official Reply States
   const [replyingReviewId, setReplyingReviewId] = useState(null);
@@ -198,18 +201,20 @@ const ProductReviews = ({ productId }) => {
 
   // Escape key se active modals safely close karo
   useEffect(() => {
-    if (!lightboxImage && !reviewToDelete) return undefined;
+    if (!lightboxImage && !reviewToDelete && !eligibilityModal) return undefined;
     const handleKeyDown = (e) => {
       if (e.key !== "Escape") return;
       if (lightboxImage) {
         setLightboxImage(null);
+      } else if (eligibilityModal) {
+        setEligibilityModal(null);
       } else if (reviewToDelete && !deletingId) {
         setReviewToDelete(null);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [lightboxImage, reviewToDelete, deletingId]);
+  }, [lightboxImage, reviewToDelete, deletingId, eligibilityModal]);
 
   useEffect(() => {
     if (!productId) return undefined;
@@ -335,9 +340,13 @@ const ProductReviews = ({ productId }) => {
     setShowForm(false);
   };
 
-  const handleOpenNewOrEdit = (revToEdit = null) => {
+  const handleOpenNewOrEdit = async (revToEdit = null) => {
     if (!isAuthenticated) {
-      return toast.error("Please log in to write or edit a review.");
+      setEligibilityModal({
+        type: "LOGIN_REQUIRED",
+        activeOrderStatus: null,
+      });
+      return;
     }
 
     if (showForm && !revToEdit) {
@@ -356,10 +365,42 @@ const ProductReviews = ({ productId }) => {
       setExistingVideo(target.video?.url ? target.video : null);
       setNewImages([]);
       setNewVideo(null);
-    } else {
-      resetForm();
+      setShowForm(true);
+      return;
     }
-    setShowForm(true);
+
+    if (checkingEligibility) return;
+
+    try {
+      setCheckingEligibility(true);
+      const res = await axiosInstance.get(`/product/${productId}/can-review`);
+      if (!isMountedRef.current) return;
+
+      const eligibility = res.data?.data;
+      if (eligibility?.canReview) {
+        resetForm();
+        setShowForm(true);
+      } else {
+        setEligibilityModal({
+          type: eligibility?.reason || "NOT_DELIVERED",
+          activeOrderStatus: eligibility?.activeOrderStatus || null,
+        });
+      }
+    } catch (error) {
+      if (!isMountedRef.current) return;
+      if (error?.response?.status === 401) {
+        setEligibilityModal({
+          type: "LOGIN_REQUIRED",
+          activeOrderStatus: null,
+        });
+        return;
+      }
+      // Graceful fallback agar endpoint temporarily unreachable ho (submit-time check still active)
+      resetForm();
+      setShowForm(true);
+    } finally {
+      if (isMountedRef.current) setCheckingEligibility(false);
+    }
   };
 
   const handleImageSelect = (e) => {
@@ -522,6 +563,18 @@ const ProductReviews = ({ productId }) => {
 
       if (isMountedRef.current) resetForm();
     } catch (error) {
+      //(submit-time fallback)
+      const serverMsg = error.response?.data?.message || "";
+      if (/delivered/i.test(serverMsg)) {
+        if (isMountedRef.current) {
+          setShowForm(false);
+          setEligibilityModal({
+            type: "NOT_DELIVERED",
+            activeOrderStatus: null,
+          });
+        }
+        return;
+      }
       console.error(
         "Review Submit Error:",
         error.code,
@@ -682,14 +735,17 @@ const ProductReviews = ({ productId }) => {
           {!isAdmin && (
             <button
               type="button"
+              disabled={checkingEligibility}
               onClick={() => handleOpenNewOrEdit()}
-              className={`px-6 py-3 rounded-full text-xs font-extrabold uppercase tracking-[0.18em] transition-all duration-300 cursor-pointer shrink-0 ${
+              className={`px-6 py-3 rounded-full text-xs font-extrabold uppercase tracking-[0.18em] transition-all duration-300 cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-wait ${
                 showForm
                   ? "bg-[#E5EFFA] text-[#462E25] hover:bg-[#DCE9FA] border border-[#2B5CA8]/25"
                   : "btn-sheen relative overflow-hidden bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] shadow-[0_14px_28px_-10px_rgba(16,32,68,0.5)] hover:-translate-y-0.5"
               }`}
             >
-              {showForm
+              {checkingEligibility
+                ? "Checking..."
+                : showForm
                 ? "✕ Cancel"
                 : myExistingReview
                 ? "✎ Edit Your Review"
@@ -1313,6 +1369,81 @@ const ProductReviews = ({ productId }) => {
           </div>
         )}
       </div>
+
+      {/* VERIFIED COLLECTOR ELIGIBILITY POPUP */}
+      {eligibilityModal && (
+        <div
+          onClick={() => setEligibilityModal(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Review eligibility notice"
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-[#0F2752]/75 backdrop-blur-md p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative overflow-hidden bg-[#FFFDFB] border border-white rounded-[28px] max-w-md w-full p-6 sm:p-7 text-[#462E25] shadow-[0_32px_80px_-15px_rgba(12,35,82,0.68)]"
+          >
+            <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-[#1B4B9C] via-[#508AD9] to-[#462E25]" />
+
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#E5EFFA] border border-[#2B5CA8]/20 mb-3">
+              <span className="w-2 h-2 rounded-full bg-[#1B4B9C]" />
+              <span className="text-[10px] font-black uppercase tracking-[0.22em] text-[#1B4B9C]">
+                {eligibilityModal.type === "LOGIN_REQUIRED"
+                  ? "Collector Access"
+                  : eligibilityModal.type === "ORDER_IN_TRANSIT"
+                  ? `Order ${eligibilityModal.activeOrderStatus || "In Progress"}`
+                  : "Verified Collectors Only"}
+              </span>
+            </div>
+
+            <h4 className="text-xl font-black text-[#462E25] tracking-tight">
+              {eligibilityModal.type === "LOGIN_REQUIRED"
+                ? "Sign in to pen a review"
+                : eligibilityModal.type === "ORDER_IN_TRANSIT"
+                ? "Almost ready for your review!"
+                : "Available after order delivery"}
+            </h4>
+
+            <p className="text-xs sm:text-sm font-medium text-[#462E25]/75 mt-2.5 leading-relaxed">
+              {eligibilityModal.type === "LOGIN_REQUIRED"
+                ? "Please sign in to your LuxeResin Art account so we can verify your delivered order before publishing your impression."
+                : eligibilityModal.type === "ORDER_IN_TRANSIT"
+                ? `Your handcrafted artifact is currently ${String(
+                    eligibilityModal.activeOrderStatus || "being prepared"
+                  ).toLowerCase()}. Once it is delivered, you can share your star rating, photos, and unboxing clip.`
+                : "To keep every LuxeResin Art review 100% authentic, only collectors whose order for this artifact has been delivered can post a review."}
+            </p>
+
+            <div className="flex flex-wrap justify-end gap-2.5 mt-6 pt-4 border-t border-[#462E25]/10">
+              <button
+                type="button"
+                onClick={() => setEligibilityModal(null)}
+                className="px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider bg-[#E5EFFA] hover:bg-[#DCE9FA] text-[#462E25] rounded-full cursor-pointer transition-colors"
+              >
+                Got It
+              </button>
+
+              {eligibilityModal.type === "LOGIN_REQUIRED" ? (
+                <Link
+                  to="/login"
+                  onClick={() => setEligibilityModal(null)}
+                  className="px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] rounded-full shadow-sm transition-colors"
+                >
+                  Sign In →
+                </Link>
+              ) : (
+                <Link
+                  to="/my-orders"
+                  onClick={() => setEligibilityModal(null)}
+                  className="px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] rounded-full shadow-sm transition-colors"
+                >
+                  Track My Orders →
+                </Link>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* DELETE CONFIRMATION MODAL */}
       {reviewToDelete && (

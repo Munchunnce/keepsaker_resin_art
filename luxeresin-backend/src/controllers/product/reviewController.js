@@ -18,6 +18,7 @@ cloudinary.config({
 const MAX_IMAGES = 3;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 const MAX_VIDEO_SECONDS = 15.5;
+const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
 
 const cleanupLocalFiles = (filesObj) => {
     if (!filesObj) return;
@@ -76,9 +77,7 @@ const reviewController = {
             const reviewSchema = Joi.object({
                 rating: Joi.number().min(1).max(5).required(),
                 comment: Joi.string().trim().min(3).max(500).required(),
-                productId: Joi.string()
-                    .regex(/^[0-9a-fA-F]{24}$/)
-                    .required(),
+                productId: Joi.string().regex(OBJECT_ID_REGEX).required(),
                 keepImagePublicIds: Joi.string().optional().allow(''),
                 removeVideo: Joi.string().valid('true', 'false').optional(),
             });
@@ -261,6 +260,77 @@ const reviewController = {
             return res.status(200).json({
                 success: true,
                 data: reviews,
+            });
+        } catch (err) {
+            return next(err);
+        }
+    },
+
+    // 2B. CHECK VERIFIED BUYER REVIEW ELIGIBILITY (Auth-Protected Pre-Check)
+    async canReview(req, res, next) {
+        try {
+            const { productId } = req.params;
+            if (!OBJECT_ID_REGEX.test(String(productId || ''))) {
+                return next(CustomErrorHandler.badRequest('Invalid product ID format.'));
+            }
+
+            if (String(req.user.role || '').toLowerCase() === 'admin') {
+                return res.status(200).json({
+                    success: true,
+                    data: {
+                        canReview: false,
+                        hasDeliveredOrder: false,
+                        hasReviewed: false,
+                        activeOrderStatus: null,
+                        reason: 'ADMIN_NOT_ALLOWED',
+                    },
+                });
+            }
+
+            const [deliveredOrder, existingReview, activeOrder] = await Promise.all([
+                Order.exists({
+                    user: req.user._id,
+                    orderStatus: 'DELIVERED',
+                    'orderItems.productId': productId,
+                }),
+                Review.exists({
+                    user: req.user._id,
+                    product: productId,
+                }),
+                Order.findOne({
+                    user: req.user._id,
+                    orderStatus: { $in: ['PLACED', 'PROCESSING', 'SHIPPED'] },
+                    'orderItems.productId': productId,
+                    $nor: [
+                        {
+                            paymentMethod: 'ONLINE',
+                            paymentStatus: { $in: ['PENDING', 'FAILED'] },
+                        },
+                    ],
+                })
+                    .sort({ createdAt: -1 })
+                    .select('orderStatus')
+                    .lean(),
+            ]);
+
+            const hasDeliveredOrder = Boolean(deliveredOrder);
+            const hasReviewed = Boolean(existingReview);
+            const activeOrderStatus =
+                !hasDeliveredOrder && activeOrder ? activeOrder.orderStatus : null;
+
+            return res.status(200).json({
+                success: true,
+                data: {
+                    canReview: hasDeliveredOrder,
+                    hasDeliveredOrder,
+                    hasReviewed,
+                    activeOrderStatus,
+                    reason: hasDeliveredOrder
+                        ? 'ELIGIBLE'
+                        : activeOrderStatus
+                        ? 'ORDER_IN_TRANSIT'
+                        : 'NOT_DELIVERED',
+                },
             });
         } catch (err) {
             return next(err);

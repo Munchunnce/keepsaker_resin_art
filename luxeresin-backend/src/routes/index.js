@@ -230,6 +230,7 @@ router.get(
 // ==========================================
 router.post("/product/review", auth, uploadReviewMedia, reviewController.addReview);
 router.get("/product/:productId/reviews", reviewController.getProductReviews);
+router.get('/product/:productId/can-review', auth, reviewController.canReview);
 router.delete("/product/review/:reviewId", auth, reviewController.deleteReview);
 router.put("/product/review/:reviewId/reply", auth, admin, reviewController.replyToReview);
 router.delete("/product/review/:reviewId/reply", auth, admin, reviewController.deleteAdminReply);
