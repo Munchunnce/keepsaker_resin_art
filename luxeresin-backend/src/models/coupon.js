@@ -51,19 +51,29 @@ const couponSchema = new mongoose.Schema(
             type: Boolean,
             default: true,
         },
-        usedBy: [
-            {
-                type: mongoose.Schema.Types.ObjectId,
-                ref: 'User',
-            },
-        ],
+        // O(1) Atomic Counter for Infinite-Scale Redemptions (CouponRedemption collection backed)
+        usedCount: {
+            type: Number,
+            default: 0,
+            min: 0,
+        },
+        // Legacy read-only fallback (kabhi default queries ya Admin API mein load nahi hoga)
+        usedBy: {
+            type: [
+                {
+                    type: mongoose.Schema.Types.ObjectId,
+                    ref: 'User',
+                },
+            ],
+            default: [],
+            select: false,
+        },
     },
     {
         timestamps: true,
     }
 );
 
-// Fast Admin listing + O(log N) single-use redemption checks on Atlas M0
 couponSchema.index({ createdAt: -1 });
 couponSchema.index({ _id: 1, usedBy: 1 });
 

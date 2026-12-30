@@ -1,6 +1,15 @@
 import mongoose from 'mongoose';
 import Joi from 'joi';
-import { Order, Cart, Product, Coupon, User, Counter, CheckoutDropoff } from '../../models/index.js';
+import {
+    Order,
+    Cart,
+    Product,
+    Coupon,
+    CouponRedemption,
+    User,
+    Counter,
+    CheckoutDropoff,
+} from '../../models/index.js';
 import { resolveTrackingUrl } from '../../utils/courierTracking.js';
 import walletService from '../../services/walletService.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
@@ -43,6 +52,38 @@ const escapeHtml = (value = '') =>
         .replace(/'/g, '&#39;');
 
 const sanitizeSubject = (value = '') => String(value).replace(/[\r\n]+/g, ' ').trim();
+
+// Infinite-Scale Dual Check (New CouponRedemption collection + legacy usedBy fallback)
+const hasUserRedeemedCoupon = async (couponId, userId, session = null) => {
+    const redemptionQuery = CouponRedemption.exists({ coupon: couponId, user: userId }).maxTimeMS(
+        2500
+    );
+    const legacyQuery = Coupon.exists({ _id: couponId, usedBy: userId }).maxTimeMS(2500);
+
+    if (session) {
+        redemptionQuery.session(session);
+        legacyQuery.session(session);
+    }
+
+    const [newRedemption, legacyRedemption] = await Promise.all([redemptionQuery, legacyQuery]);
+    return Boolean(newRedemption || legacyRedemption);
+};
+
+// Drift-free rollback for COD coupon claim agar stock deduct ya order save fail ho jaye
+const rollbackCodCouponClaim = async (redemptionId, couponId) => {
+    if (!redemptionId || !couponId) return;
+    try {
+        const deleted = await CouponRedemption.deleteOne({ _id: redemptionId });
+        if (deleted?.deletedCount === 1) {
+            await Coupon.updateOne(
+                { _id: couponId, usedCount: { $gt: 0 } },
+                { $inc: { usedCount: -1 } }
+            );
+        }
+    } catch (rbErr) {
+        console.error('⚠️ COD coupon rollback failed:', rbErr.message);
+    }
+};
 
 // Zero-leak wallet socket payload (kabhi pinHash ya OTP fields emit nahi honge)
 const formatSafeWalletSocketPayload = (wallet) => {
@@ -286,15 +327,24 @@ const orderController = {
                             session
                         );
 
+                        const newOrderId = new mongoose.Types.ObjectId();
+
                         let discountAmount = 0;
                         let appliedCouponCode = null;
 
                         if (value.couponCode) {
-                            const coupon = await Coupon.findOne({ code: value.couponCode }).session(
-                                session
-                            );
+                            const coupon = await Coupon.findOne({ code: value.couponCode })
+                                .select(
+                                    '_id code discountType discountValue minCartValue expiryDate isActive'
+                                )
+                                .session(session)
+                                .lean();
 
-                            if (!coupon || !coupon.isActive || new Date(coupon.expiryDate) < new Date()) {
+                            if (
+                                !coupon ||
+                                !coupon.isActive ||
+                                new Date(coupon.expiryDate) < new Date()
+                            ) {
                                 throw CustomErrorHandler.badRequest(
                                     'Applied coupon is invalid or expired.'
                                 );
@@ -306,17 +356,44 @@ const orderController = {
                                 );
                             }
 
-                            const claimedCoupon = await Coupon.findOneAndUpdate(
-                                { _id: coupon._id, usedBy: { $ne: req.user._id } },
-                                { $addToSet: { usedBy: req.user._id } },
-                                { returnDocument: 'after', session }
+                            const alreadyUsed = await hasUserRedeemedCoupon(
+                                coupon._id,
+                                req.user._id,
+                                session
                             );
-
-                            if (!claimedCoupon) {
+                            if (alreadyUsed) {
                                 throw CustomErrorHandler.badRequest(
                                     'You have already used this coupon code once!'
                                 );
                             }
+
+                            // Infinite-scale atomic redemption lock (unique { coupon, user } index)
+                            try {
+                                await CouponRedemption.create(
+                                    [
+                                        {
+                                            coupon: coupon._id,
+                                            user: req.user._id,
+                                            order: newOrderId,
+                                            code: coupon.code,
+                                        },
+                                    ],
+                                    { session }
+                                );
+                            } catch (redeemErr) {
+                                if (redeemErr?.code === 11000) {
+                                    throw CustomErrorHandler.badRequest(
+                                        'You have already used this coupon code once!'
+                                    );
+                                }
+                                throw redeemErr;
+                            }
+
+                            await Coupon.updateOne(
+                                { _id: coupon._id },
+                                { $inc: { usedCount: 1 } },
+                                { session }
+                            );
 
                             discountAmount = computeCouponDiscount(coupon, itemsTotal);
                             appliedCouponCode = coupon.code;
@@ -334,8 +411,6 @@ const orderController = {
 
                         // Wallet debit se PEHLE atomic stock lock (oversell hone par transaction auto-abort)
                         await deductStockForOrderItems(orderItems, { session });
-
-                        const newOrderId = new mongoose.Types.ObjectId();
 
                         // User-scoped debit idempotency key (zero cross-user collision risk)
                         const debitResult = await walletService.debitWallet({
@@ -499,7 +574,10 @@ const orderController = {
             let validCoupon = null;
 
             if (value.couponCode) {
-                const coupon = await Coupon.findOne({ code: value.couponCode }).lean();
+                const coupon = await Coupon.findOne({ code: value.couponCode })
+                    .select('_id code discountType discountValue minCartValue expiryDate isActive')
+                    .lean()
+                    .maxTimeMS(2500);
 
                 if (!coupon || !coupon.isActive || new Date(coupon.expiryDate) < new Date()) {
                     return next(CustomErrorHandler.badRequest('Applied coupon is invalid or expired.'));
@@ -513,9 +591,7 @@ const orderController = {
                     );
                 }
 
-                const alreadyUsed = coupon.usedBy?.some(
-                    (userId) => userId.toString() === req.user._id.toString()
-                );
+                const alreadyUsed = await hasUserRedeemedCoupon(coupon._id, req.user._id);
                 if (alreadyUsed) {
                     return next(
                         CustomErrorHandler.badRequest('You have already used this coupon code once!')
@@ -532,7 +608,8 @@ const orderController = {
             const finalTotal = finalSubtotal + shippingCharge + taxAmount;
 
             // Step 2: BACKEND COD RISK GUARD (Coupon & Stock claim hone se PEHLE)
-            let codCouponClaimed = false;
+            const codOrderId = value.paymentMethod === 'COD' ? new mongoose.Types.ObjectId() : null;
+            let claimedRedemptionId = null;
             let codStockDeducted = false;
             let invoiceNumber;
             let invoiceGeneratedAt = null;
@@ -568,19 +645,42 @@ const orderController = {
                     });
                 }
 
-                // COD Guard pass hone ke BAAD hi atomic coupon claim karein
+                // COD Guard pass hone ke BAAD hi atomic infinite-scale coupon claim karein
                 if (validCoupon) {
-                    const claimedCoupon = await Coupon.findOneAndUpdate(
-                        { _id: validCoupon._id, usedBy: { $ne: req.user._id } },
-                        { $addToSet: { usedBy: req.user._id } },
-                        { returnDocument: 'after' }
-                    );
-                    if (!claimedCoupon) {
+                    const legacyUsed = await Coupon.exists({
+                        _id: validCoupon._id,
+                        usedBy: req.user._id,
+                    }).maxTimeMS(2500);
+
+                    if (legacyUsed) {
                         return next(
                             CustomErrorHandler.badRequest('You have already used this coupon code once!')
                         );
                     }
-                    codCouponClaimed = true;
+
+                    try {
+                        const redemptionDoc = await CouponRedemption.create({
+                            coupon: validCoupon._id,
+                            user: req.user._id,
+                            order: codOrderId,
+                            code: validCoupon.code,
+                        });
+                        claimedRedemptionId = redemptionDoc._id;
+                    } catch (redeemErr) {
+                        if (redeemErr?.code === 11000) {
+                            return next(
+                                CustomErrorHandler.badRequest(
+                                    'You have already used this coupon code once!'
+                                )
+                            );
+                        }
+                        throw redeemErr;
+                    }
+
+                    await Coupon.updateOne(
+                        { _id: validCoupon._id },
+                        { $inc: { usedCount: 1 } }
+                    );
                 }
 
                 // Oversell-proof atomic stock deduction (fail hone par coupon bhi release hoga)
@@ -588,11 +688,8 @@ const orderController = {
                     await deductStockForOrderItems(orderItems);
                     codStockDeducted = true;
                 } catch (stockErr) {
-                    if (codCouponClaimed && validCoupon) {
-                        await Coupon.updateOne(
-                            { _id: validCoupon._id },
-                            { $pull: { usedBy: req.user._id } }
-                        ).catch(() => {});
+                    if (claimedRedemptionId && validCoupon) {
+                        await rollbackCodCouponClaim(claimedRedemptionId, validCoupon._id);
                     }
                     return next(stockErr);
                 }
@@ -607,6 +704,7 @@ const orderController = {
                 }
 
                 const newOrder = new Order({
+                    ...(codOrderId ? { _id: codOrderId } : {}),
                     user: req.user._id,
                     orderItems,
                     shippingAddress: value.shippingAddress,
@@ -634,11 +732,8 @@ const orderController = {
                         console.error('⚠️ COD order save rollback stock restore failed:', rbErr.message);
                     });
                 }
-                if (codCouponClaimed && validCoupon) {
-                    await Coupon.updateOne(
-                        { _id: validCoupon._id },
-                        { $pull: { usedBy: req.user._id } }
-                    ).catch(() => {});
+                if (claimedRedemptionId && validCoupon) {
+                    await rollbackCodCouponClaim(claimedRedemptionId, validCoupon._id);
                 }
                 throw saveErr;
             }
@@ -1031,7 +1126,6 @@ const orderController = {
                             await restoreStockForOrderItems(claimedRestore.orderItems);
                             updatedOrder.stockRestored = true;
                         } catch (restoreErr) {
-                            // Restore fail hone par flag revert kar dein
                             await Order.updateOne(
                                 { _id: updatedOrder._id },
                                 { $set: { stockRestored: false } }

@@ -1,7 +1,14 @@
 import mongoose from 'mongoose';
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
-import { Order, Cart, Coupon, Counter, CheckoutDropoff } from '../../models/index.js';
+import {
+    Order,
+    Cart,
+    Coupon,
+    CouponRedemption,
+    Counter,
+    CheckoutDropoff,
+} from '../../models/index.js';
 import {
     assertStockAvailable,
     deductStockForOrderItems,
@@ -26,6 +33,22 @@ const escapeHtml = (value = '') =>
         .replace(/'/g, '&#39;');
 
 const sanitizeSubject = (value = '') => String(value).replace(/[\r\n]+/g, ' ').trim();
+
+// Infinite-Scale Dual Check (New CouponRedemption collection + legacy usedBy fallback)
+const hasUserRedeemedCoupon = async (couponId, userId, session = null) => {
+    const redemptionQuery = CouponRedemption.exists({ coupon: couponId, user: userId }).maxTimeMS(
+        2500
+    );
+    const legacyQuery = Coupon.exists({ _id: couponId, usedBy: userId }).maxTimeMS(2500);
+
+    if (session) {
+        redemptionQuery.session(session);
+        legacyQuery.session(session);
+    }
+
+    const [newRedemption, legacyRedemption] = await Promise.all([redemptionQuery, legacyQuery]);
+    return Boolean(newRedemption || legacyRedemption);
+};
 
 // Helper: Fire-and-forget email (HTTP response ko kabhi block nahi karega)
 const dispatchEmailAsync = (mailOptions, label) => {
@@ -64,7 +87,9 @@ export const finalizeStandardOrderPayment = async ({
     }
 
     if (preCheck.paymentMethod !== 'ONLINE') {
-        throw CustomErrorHandler.badRequest('Online payment verification is only valid for ONLINE orders.');
+        throw CustomErrorHandler.badRequest(
+            'Online payment verification is only valid for ONLINE orders.'
+        );
     }
 
     if (preCheck.paymentStatus === 'COMPLETED' || preCheck.paymentStatus === 'REFUNDED') {
@@ -156,12 +181,40 @@ export const finalizeStandardOrderPayment = async ({
                 });
             }
 
+            // Infinite-scale atomic coupon redemption recording (captured payment kabhi fail nahi hogi)
             if (updatedOrder.couponCode) {
-                await Coupon.updateOne(
-                    { code: updatedOrder.couponCode },
-                    { $addToSet: { usedBy: updatedOrder.user } },
-                    { session }
-                );
+                const couponDoc = await Coupon.findOne({ code: updatedOrder.couponCode })
+                    .select('_id code')
+                    .session(session)
+                    .lean();
+
+                if (couponDoc) {
+                    const alreadyRedeemed = await hasUserRedeemedCoupon(
+                        couponDoc._id,
+                        updatedOrder.user,
+                        session
+                    );
+
+                    if (!alreadyRedeemed) {
+                        await CouponRedemption.create(
+                            [
+                                {
+                                    coupon: couponDoc._id,
+                                    user: updatedOrder.user,
+                                    order: updatedOrder._id,
+                                    code: couponDoc.code,
+                                },
+                            ],
+                            { session }
+                        );
+
+                        await Coupon.updateOne(
+                            { _id: couponDoc._id },
+                            { $inc: { usedCount: 1 } },
+                            { session }
+                        );
+                    }
+                }
             }
 
             await Cart.findOneAndDelete({ user: updatedOrder.user }, { session });
@@ -404,12 +457,17 @@ const paymentController = {
                 );
             }
 
-            // SECURITY 3: Single-use coupon multi-order reuse guard (Razorpay popup khulne se pehle)
+            // SECURITY 3: Single-use coupon multi-order reuse guard (Infinite-scale dual check)
             if (order.couponCode) {
-                const coupon = await Coupon.findOne({ code: order.couponCode }).lean();
-                const alreadyUsed = coupon?.usedBy?.some(
-                    (uid) => uid.toString() === order.user.toString()
-                );
+                const coupon = await Coupon.findOne({ code: order.couponCode })
+                    .select('_id isActive expiryDate')
+                    .lean()
+                    .maxTimeMS(2500);
+
+                const alreadyUsed = coupon
+                    ? await hasUserRedeemedCoupon(coupon._id, order.user)
+                    : false;
+
                 if (
                     !coupon ||
                     !coupon.isActive ||

@@ -6,6 +6,7 @@ export { default as Cart } from './cart.js';
 export { default as Order } from './order.js';
 export { default as Review } from './review.js';
 export { default as Coupon } from './coupon.js';
+export { default as CouponRedemption } from './CouponRedemption.js';
 export { default as CustomArtRequest } from './customArtRequest.js';
 export { default as Wallet } from './wallet.js';
 export { default as WalletTransaction } from './walletTransaction.js';

@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import Joi from 'joi';
-import { Coupon, Cart } from '../../models/index.js';
+import { Coupon, CouponRedemption, Cart } from '../../models/index.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 
 const COUPON_CODE_REGEX = /^[A-Z0-9_-]{2,32}$/;
@@ -18,8 +18,22 @@ const normalizeExpiryDate = (rawExpiry) => {
     return new Date(rawExpiry);
 };
 
+// Shared Infinite-Scale Dual Check (New CouponRedemption + Legacy usedBy fallback)
+export const hasUserRedeemedCoupon = async (couponId, userId, session = null) => {
+    const redemptionQuery = CouponRedemption.exists({ coupon: couponId, user: userId }).maxTimeMS(2500);
+    const legacyQuery = Coupon.exists({ _id: couponId, usedBy: userId }).maxTimeMS(2500);
+
+    if (session) {
+        redemptionQuery.session(session);
+        legacyQuery.session(session);
+    }
+
+    const [newRedemption, legacyRedemption] = await Promise.all([redemptionQuery, legacyQuery]);
+    return Boolean(newRedemption || legacyRedemption);
+};
+
 const couponController = {
-    // 1. CREATE COUPON (Admin — Zero Mass-Assignment + IST Date Normalization + E11000 Safe)
+    // 1. CREATE COUPON (Admin)
     async createCoupon(req, res, next) {
         const couponSchema = Joi.object({
             code: Joi.string()
@@ -64,12 +78,24 @@ const couponController = {
                 minCartValue: value.minCartValue,
                 expiryDate: parsedExpiry,
                 isActive: true,
+                usedCount: 0,
             });
 
             return res.status(201).json({
                 success: true,
                 message: 'Coupon created successfully!',
-                data: coupon,
+                data: {
+                    _id: coupon._id,
+                    code: coupon.code,
+                    discountType: coupon.discountType,
+                    discountValue: coupon.discountValue,
+                    minCartValue: coupon.minCartValue,
+                    expiryDate: coupon.expiryDate,
+                    isActive: coupon.isActive,
+                    usedCount: 0,
+                    createdAt: coupon.createdAt,
+                    updatedAt: coupon.updatedAt,
+                },
             });
         } catch (err) {
             if (err?.code === 11000) {
@@ -79,13 +105,30 @@ const couponController = {
         }
     },
 
-    // 2. GET ALL COUPONS (Admin — Fast .lean() Read)
+    // 2. GET ALL COUPONS (Admin — Zero usedBy Array Transfer, Infinite Scale Safe)
     async getAllCoupons(req, res, next) {
         try {
-            const coupons = await Coupon.find()
-                .sort({ createdAt: -1 })
-                .lean()
-                .maxTimeMS(4000);
+            const coupons = await Coupon.aggregate([
+                { $sort: { createdAt: -1 } },
+                {
+                    $project: {
+                        code: 1,
+                        discountType: 1,
+                        discountValue: 1,
+                        minCartValue: 1,
+                        expiryDate: 1,
+                        isActive: 1,
+                        createdAt: 1,
+                        updatedAt: 1,
+                        usedCount: {
+                            $add: [
+                                { $ifNull: ['$usedCount', 0] },
+                                { $size: { $ifNull: ['$usedBy', []] } },
+                            ],
+                        },
+                    },
+                },
+            ]).option({ maxTimeMS: 4000 });
 
             return res.status(200).json({
                 success: true,
@@ -96,7 +139,7 @@ const couponController = {
         }
     },
 
-    // 3. DELETE COUPON (Admin — ObjectId Validated)
+    // 3. DELETE COUPON (Admin — Cleans Coupon + Associated Redemptions)
     async deleteCoupon(req, res, next) {
         try {
             const { id } = req.params;
@@ -106,6 +149,9 @@ const couponController = {
 
             const coupon = await Coupon.findByIdAndDelete(id).maxTimeMS(3000);
             if (!coupon) return next(CustomErrorHandler.notFound('Coupon not found.'));
+
+            // Atlas M0 storage clean rakhne ke liye orphaned redemption rows remove karein
+            await CouponRedemption.deleteMany({ coupon: id }).maxTimeMS(4000);
 
             return res.status(200).json({
                 success: true,
@@ -117,7 +163,7 @@ const couponController = {
         }
     },
 
-    // 4. APPLY COUPON (Customer Cart — Zero-Trust Live Math + O(1) Memory Redemption Check)
+    // 4. APPLY COUPON (Customer Cart — Zero-Trust Live Math + O(1) Redemption Check)
     async applyCoupon(req, res, next) {
         const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
         if (!rawCode) {
@@ -153,12 +199,7 @@ const couponController = {
                 return next(CustomErrorHandler.badRequest('This coupon has expired.'));
             }
 
-            // O(1) memory check: poora usedBy array RAM mein load nahi hoga
-            const alreadyUsed = await Coupon.exists({
-                _id: coupon._id,
-                usedBy: req.user._id,
-            }).maxTimeMS(2500);
-
+            const alreadyUsed = await hasUserRedeemedCoupon(coupon._id, req.user._id);
             if (alreadyUsed) {
                 return next(
                     CustomErrorHandler.badRequest('You have already used this coupon code once!')
