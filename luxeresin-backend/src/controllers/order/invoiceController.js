@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { Order, Counter} from '../../models/index.js';
+import { Order, Counter } from '../../models/index.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 import { streamInvoicePdf } from '../../utils/invoicePdfStream.js';
 
@@ -22,11 +22,21 @@ const ensureInvoiceNumber = async (order) => {
     const promise = (async () => {
         // Re-check fresh DB state inside lock
         const fresh = await Order.findById(order._id)
-            .select('invoiceNumber invoiceGeneratedAt createdAt')
+            .select('invoiceNumber invoiceGeneratedAt createdAt orderStatus')
             .lean()
             .maxTimeMS(2500);
 
-        if (fresh?.invoiceNumber) {
+        if (!fresh) {
+            throw CustomErrorHandler.notFound('Order not found.');
+        }
+
+        if (['CANCELLED', 'RTO'].includes(fresh.orderStatus)) {
+            throw CustomErrorHandler.badRequest(
+                'Invoice is not available for cancelled or RTO orders.'
+            );
+        }
+
+        if (fresh.invoiceNumber) {
             return {
                 invoiceNumber: fresh.invoiceNumber,
                 invoiceGeneratedAt: fresh.invoiceGeneratedAt || fresh.createdAt,
@@ -34,14 +44,19 @@ const ensureInvoiceNumber = async (order) => {
         }
 
         const nextInvoiceNumber = await Counter.getNextInvoiceNumber({
-            date: fresh?.createdAt || order.createdAt || new Date(),
+            date: fresh.createdAt || order.createdAt || new Date(),
         });
         const generatedAt = new Date();
 
         const updated = await Order.findOneAndUpdate(
             {
                 _id: order._id,
-                $or: [{ invoiceNumber: { $exists: false } }, { invoiceNumber: null }],
+                orderStatus: { $nin: ['CANCELLED', 'RTO'] },
+                $or: [
+                    { invoiceNumber: { $exists: false } },
+                    { invoiceNumber: null },
+                    { invoiceNumber: '' },
+                ],
             },
             {
                 $set: {
@@ -62,11 +77,17 @@ const ensureInvoiceNumber = async (order) => {
             };
         }
 
-        // Another worker assigned it first
+        // Another worker assigned it first or order was concurrently cancelled
         const winner = await Order.findById(order._id)
-            .select('invoiceNumber invoiceGeneratedAt')
+            .select('invoiceNumber invoiceGeneratedAt orderStatus')
             .lean()
             .maxTimeMS(2500);
+
+        if (['CANCELLED', 'RTO'].includes(winner?.orderStatus)) {
+            throw CustomErrorHandler.badRequest(
+                'Invoice is not available for cancelled or RTO orders.'
+            );
+        }
 
         return {
             invoiceNumber: winner?.invoiceNumber || nextInvoiceNumber,
@@ -100,18 +121,18 @@ const invoiceController = {
                 return next(CustomErrorHandler.notFound('Order not found.'));
             }
 
-            // IDOR Security Check: Only order owner or Admin allowed
+            // IDOR Security Check: Only order owner or Admin allowed (fail-closed)
             const isAdmin = String(req.user?.role || '').toLowerCase() === 'admin';
             const ownerId = order.user?._id?.toString() || order.user?.toString();
             const requesterId = req.user?._id?.toString() || req.user?.id?.toString();
 
-            if (!isAdmin && (!ownerId || ownerId !== requesterId)) {
+            if (!isAdmin && (!ownerId || !requesterId || ownerId !== requesterId)) {
                 return next(
                     CustomErrorHandler.forbidden('You are not authorized to access this invoice.')
                 );
             }
 
-            // Business Compliance Guard: No valid invoice on Cancelled or Unpaid Online orders
+            // Business Compliance Guards: No valid invoice on Cancelled, RTO, Refunded, or Unpaid Prepaid orders
             if (order.orderStatus === 'CANCELLED') {
                 return next(
                     CustomErrorHandler.badRequest('Invoice is not available for cancelled orders.')
@@ -134,10 +155,21 @@ const invoiceController = {
                 );
             }
 
-            if (order.paymentMethod === 'ONLINE' && order.paymentStatus !== 'COMPLETED') {
+            if (order.paymentStatus === 'REFUNDED') {
                 return next(
                     CustomErrorHandler.badRequest(
-                        'Invoice will be available once your online payment is confirmed.'
+                        'Invoice is not available for refunded orders.'
+                    )
+                );
+            }
+
+            if (
+                (order.paymentMethod === 'ONLINE' || order.paymentMethod === 'LUXERESIN_PAY') &&
+                order.paymentStatus !== 'COMPLETED'
+            ) {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        'Invoice will be available once your payment is confirmed.'
                     )
                 );
             }
@@ -150,9 +182,18 @@ const invoiceController = {
                 invoiceGeneratedAt: invoiceMeta.invoiceGeneratedAt,
             };
 
+            // Private PII Cache Guard (shared browser/proxy par invoice cache na ho)
+            res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+
             // Zero-buffer PDF stream directly to HTTP response
-            return streamInvoicePdf(enrichedOrder, res);
+            return await streamInvoicePdf(enrichedOrder, res);
         } catch (err) {
+            if (res.headersSent) {
+                if (!res.writableEnded) res.end();
+                return undefined;
+            }
             return next(err);
         }
     },
