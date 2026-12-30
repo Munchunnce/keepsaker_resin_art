@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 
+const COUPON_CODE_REGEX = /^[A-Z0-9_-]{2,32}$/;
+
 const couponSchema = new mongoose.Schema(
     {
         code: {
@@ -8,6 +10,12 @@ const couponSchema = new mongoose.Schema(
             unique: true,
             trim: true,
             uppercase: true,
+            minLength: [2, 'Coupon code must be at least 2 characters'],
+            maxLength: [32, 'Coupon code cannot exceed 32 characters'],
+            match: [
+                COUPON_CODE_REGEX,
+                'Coupon code can only contain letters, numbers, hyphens, and underscores',
+            ],
         },
         discountType: {
             type: String,
@@ -20,18 +28,20 @@ const couponSchema = new mongoose.Schema(
             min: [1, 'Discount value must be greater than 0'],
             validate: {
                 validator: function (val) {
+                    if (!Number.isFinite(val)) return false;
                     if (this.discountType === 'PERCENTAGE') {
                         return val <= 100;
                     }
-                    return true;
+                    return val <= 1000000;
                 },
-                message: 'Percentage discount cannot exceed 100%',
+                message: 'Invalid discount value for selected discount type',
             },
         },
         minCartValue: {
             type: Number,
             default: 0,
             min: [0, 'Minimum cart value cannot be negative'],
+            max: [10000000, 'Minimum cart value exceeds maximum allowed limit'],
         },
         expiryDate: {
             type: Date,
@@ -52,6 +62,10 @@ const couponSchema = new mongoose.Schema(
         timestamps: true,
     }
 );
+
+// Fast Admin listing + O(log N) single-use redemption checks on Atlas M0
+couponSchema.index({ createdAt: -1 });
+couponSchema.index({ _id: 1, usedBy: 1 });
 
 const Coupon = mongoose.model('Coupon', couponSchema, 'coupons');
 

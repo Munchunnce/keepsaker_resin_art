@@ -247,12 +247,22 @@ const Cart = () => {
     const cleanedCode = couponCode.trim().toUpperCase();
     if (!cleanedCode) return;
 
+    if (appliedCoupon && cleanedCode === appliedCoupon) {
+      toast.success(`Coupon ${cleanedCode} is already applied.`);
+      setCouponCode("");
+      return;
+    }
+
     couponLockRef.current = true;
     setApplyingCoupon(true);
 
     try {
-      await dispatch(applyCouponCode(cleanedCode)).unwrap();
-      toast.success("Access code (Coupon) applied successfully! 🎉");
+      const result = await dispatch(applyCouponCode(cleanedCode)).unwrap();
+      toast.success(
+        result?.discountAmount
+          ? `Coupon ${cleanedCode} applied — you saved ₹${formatInr(result.discountAmount)}! 🎉`
+          : "Access code (Coupon) applied successfully! 🎉"
+      );
       if (isMountedRef.current) setCouponCode("");
     } catch (err) {
       toast.error(getErrorMessage(err, "Invalid or expired access code."));

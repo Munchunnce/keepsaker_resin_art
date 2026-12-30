@@ -1,46 +1,92 @@
+import mongoose from 'mongoose';
+import Joi from 'joi';
 import { Coupon, Cart } from '../../models/index.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
-import Joi from 'joi';
+
+const COUPON_CODE_REGEX = /^[A-Z0-9_-]{2,32}$/;
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const CART_PRODUCT_SELECT = 'name basePrice discountPrice sizes addons stock inStock isActive';
+
+// Date-only strings ("2026-12-30") ko IST end-of-day (23:59:59.999+05:30) mein normalize karo
+const normalizeExpiryDate = (rawExpiry) => {
+    if (typeof rawExpiry === 'string') {
+        const trimmed = rawExpiry.trim();
+        if (DATE_ONLY_REGEX.test(trimmed)) {
+            return new Date(`${trimmed}T23:59:59.999+05:30`);
+        }
+    }
+    return new Date(rawExpiry);
+};
 
 const couponController = {
-    // 1. CREATE COUPON (Admin)
+    // 1. CREATE COUPON (Admin — Zero Mass-Assignment + IST Date Normalization + E11000 Safe)
     async createCoupon(req, res, next) {
         const couponSchema = Joi.object({
-            code: Joi.string().trim().uppercase().required(),
+            code: Joi.string()
+                .trim()
+                .uppercase()
+                .pattern(COUPON_CODE_REGEX)
+                .required()
+                .messages({
+                    'string.pattern.base':
+                        'Coupon code must be 2-32 characters (letters, numbers, hyphen, or underscore only).',
+                }),
             discountType: Joi.string().valid('PERCENTAGE', 'FLAT').required(),
-            discountValue: Joi.number().min(1).required(),
-            minCartValue: Joi.number().min(0).default(0),
-            expiryDate: Joi.date().required(),
+            discountValue: Joi.number().min(1).max(1000000).required(),
+            minCartValue: Joi.number().min(0).max(10000000).default(0),
+            expiryDate: Joi.alternatives()
+                .try(Joi.date().iso(), Joi.date())
+                .required(),
         });
 
-        const { error, value } = couponSchema.validate(req.body);
+        const { error, value } = couponSchema.validate(req.body, { stripUnknown: true });
         if (error) return next(error);
 
         if (value.discountType === 'PERCENTAGE' && value.discountValue > 100) {
             return next(CustomErrorHandler.badRequest('Percentage discount cannot exceed 100%.'));
         }
 
+        const parsedExpiry = normalizeExpiryDate(req.body?.expiryDate ?? value.expiryDate);
+        if (Number.isNaN(parsedExpiry.getTime()) || parsedExpiry <= new Date()) {
+            return next(CustomErrorHandler.badRequest('Expiry date must be in the future.'));
+        }
+
         try {
-            const exist = await Coupon.findOne({ code: value.code });
+            const exist = await Coupon.exists({ code: value.code }).maxTimeMS(2500);
             if (exist) {
                 return next(CustomErrorHandler.alreadyExists('This coupon code already exists.'));
             }
 
-            const coupon = await Coupon.create(value);
+            const coupon = await Coupon.create({
+                code: value.code,
+                discountType: value.discountType,
+                discountValue: value.discountValue,
+                minCartValue: value.minCartValue,
+                expiryDate: parsedExpiry,
+                isActive: true,
+            });
+
             return res.status(201).json({
                 success: true,
                 message: 'Coupon created successfully!',
                 data: coupon,
             });
         } catch (err) {
+            if (err?.code === 11000) {
+                return next(CustomErrorHandler.alreadyExists('This coupon code already exists.'));
+            }
             return next(err);
         }
     },
 
-    // 2. GET ALL COUPONS (Admin)
+    // 2. GET ALL COUPONS (Admin — Fast .lean() Read)
     async getAllCoupons(req, res, next) {
         try {
-            const coupons = await Coupon.find().sort({ createdAt: -1 });
+            const coupons = await Coupon.find()
+                .sort({ createdAt: -1 })
+                .lean()
+                .maxTimeMS(4000);
+
             return res.status(200).json({
                 success: true,
                 data: coupons,
@@ -50,39 +96,56 @@ const couponController = {
         }
     },
 
-    // 3. DELETE COUPON (Admin)
+    // 3. DELETE COUPON (Admin — ObjectId Validated)
     async deleteCoupon(req, res, next) {
         try {
-            const coupon = await Coupon.findByIdAndDelete(req.params.id);
+            const { id } = req.params;
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                return next(CustomErrorHandler.badRequest('Invalid coupon ID format.'));
+            }
+
+            const coupon = await Coupon.findByIdAndDelete(id).maxTimeMS(3000);
             if (!coupon) return next(CustomErrorHandler.notFound('Coupon not found.'));
 
             return res.status(200).json({
                 success: true,
                 message: 'Coupon deleted successfully!',
-                id: req.params.id,
+                id,
             });
         } catch (err) {
             return next(err);
         }
     },
 
-    // 4. APPLY COUPON (Customer Cart — Zero-Trust Live Math + Null Guard)
+    // 4. APPLY COUPON (Customer Cart — Zero-Trust Live Math + O(1) Memory Redemption Check)
     async applyCoupon(req, res, next) {
-        const { code } = req.body;
-        if (!code || !String(code).trim()) {
+        const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
+        if (!rawCode) {
             return next(CustomErrorHandler.badRequest('Please enter a coupon code.'));
+        }
+        if (!COUPON_CODE_REGEX.test(rawCode)) {
+            return next(CustomErrorHandler.badRequest('Invalid coupon code format.'));
         }
 
         try {
-            const cart = await Cart.findOne({ user: req.user._id }).populate('items.product');
+            const [cart, coupon] = await Promise.all([
+                Cart.findOne({ user: req.user._id })
+                    .populate({ path: 'items.product', select: CART_PRODUCT_SELECT })
+                    .lean()
+                    .maxTimeMS(3000),
+                Coupon.findOne({ code: rawCode })
+                    .select('code discountType discountValue minCartValue expiryDate isActive')
+                    .lean()
+                    .maxTimeMS(2500),
+            ]);
 
-            if (!cart || !cart.items || cart.items.length === 0) {
+            if (!cart || !Array.isArray(cart.items) || cart.items.length === 0) {
                 return next(CustomErrorHandler.badRequest('Your cart is empty.'));
             }
 
-            const coupon = await Coupon.findOne({ code: String(code).trim().toUpperCase() });
-
-            if (!coupon) return next(CustomErrorHandler.notFound('Invalid coupon code.'));
+            if (!coupon) {
+                return next(CustomErrorHandler.notFound('Invalid coupon code.'));
+            }
             if (!coupon.isActive) {
                 return next(CustomErrorHandler.badRequest('This coupon is no longer active.'));
             }
@@ -90,9 +153,12 @@ const couponController = {
                 return next(CustomErrorHandler.badRequest('This coupon has expired.'));
             }
 
-            const alreadyUsed = coupon.usedBy?.some(
-                (userId) => userId.toString() === req.user._id.toString()
-            );
+            // O(1) memory check: poora usedBy array RAM mein load nahi hoga
+            const alreadyUsed = await Coupon.exists({
+                _id: coupon._id,
+                usedBy: req.user._id,
+            }).maxTimeMS(2500);
+
             if (alreadyUsed) {
                 return next(
                     CustomErrorHandler.badRequest('You have already used this coupon code once!')
@@ -102,8 +168,10 @@ const couponController = {
             let currentCartTotal = 0;
 
             for (const item of cart.items) {
-                const product = item.product;
-                if (!product || !product.isActive || !product.inStock) {
+                const product = item?.product;
+                const availableStock = Math.max(0, Number(product?.stock ?? 0));
+
+                if (!product || !product.isActive || !product.inStock || availableStock <= 0) {
                     return next(
                         CustomErrorHandler.badRequest(
                             'Please remove unavailable or out-of-stock items from your cart before applying a coupon.'
@@ -126,32 +194,42 @@ const couponController = {
                     item.selectedAddons.length > 0 &&
                     Array.isArray(product.addons)
                 ) {
-                    item.selectedAddons.forEach((addonEntry) => {
+                    const addonMap = new Map(
+                        product.addons.map((a) => [a.addonName, Number(a.extraPrice) || 0])
+                    );
+                    for (const addonEntry of item.selectedAddons) {
                         const addonName =
                             typeof addonEntry === 'string' ? addonEntry : addonEntry?.addonName;
-                        const addonData = product.addons.find((a) => a.addonName === addonName);
-                        if (addonData) itemPrice += Number(addonData.extraPrice) || 0;
-                    });
+                        if (addonName && addonMap.has(addonName)) {
+                            itemPrice += addonMap.get(addonName);
+                        }
+                    }
                 }
 
-                currentCartTotal += itemPrice * Math.max(1, Number(item.quantity) || 1);
+                const safeUnitPrice = Math.max(0, itemPrice);
+                const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+                currentCartTotal += safeUnitPrice * qty;
             }
 
             if (currentCartTotal < coupon.minCartValue) {
+                const shortfall = Math.ceil(coupon.minCartValue - currentCartTotal);
                 return next(
                     CustomErrorHandler.badRequest(
-                        `You need to add ₹${coupon.minCartValue - currentCartTotal} more to use this coupon.`
+                        `You need to add ₹${shortfall.toLocaleString('en-IN')} more to use this coupon.`
                     )
                 );
             }
 
             let discountAmount = 0;
             if (coupon.discountType === 'FLAT') {
-                discountAmount = Math.min(coupon.discountValue, currentCartTotal);
+                discountAmount = Math.max(0, Math.min(coupon.discountValue, currentCartTotal));
             } else if (coupon.discountType === 'PERCENTAGE') {
-                discountAmount = Math.min(
-                    Math.round((currentCartTotal * coupon.discountValue) / 100),
-                    currentCartTotal
+                discountAmount = Math.max(
+                    0,
+                    Math.min(
+                        Math.round((currentCartTotal * coupon.discountValue) / 100),
+                        currentCartTotal
+                    )
                 );
             }
 
@@ -159,7 +237,7 @@ const couponController = {
 
             return res.status(200).json({
                 success: true,
-                message: `Hurray! You saved ₹${discountAmount}.`,
+                message: `Hurray! You saved ₹${discountAmount.toLocaleString('en-IN')}.`,
                 data: {
                     code: coupon.code,
                     originalTotal: currentCartTotal,
