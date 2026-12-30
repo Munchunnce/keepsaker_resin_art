@@ -1,9 +1,29 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import axiosInstance from '../../services/axiosInstance';
 
-// Reusable 6-Box Masked Numeric Input (Apple Pay / CRED Style)
-const SixDigitBoxes = ({ value = '', onChange, masked = true, disabled = false, autoFocus = false }) => {
+const WEAK_PINS = new Set([
+    '000000', '111111', '222222', '333333', '444444',
+    '555555', '666666', '777777', '888888', '999999',
+    '123456', '654321', '012345', '543210', '987654',
+    '121212', '112233', '111222', '123123', '000111',
+]);
+
+const isWeakPin = (pin) =>
+    WEAK_PINS.has(pin) ||
+    /^(\d)\1{5}$/.test(pin) ||
+    '0123456789'.includes(pin) ||
+    '9876543210'.includes(pin);
+
+// Reusable 6-Box Masked Numeric Input (Apple Pay / CRED Style — Autofill & Backspace Hardened)
+const SixDigitBoxes = ({
+    value = '',
+    onChange,
+    masked = true,
+    disabled = false,
+    autoFocus = false,
+    labelPrefix = 'PIN'
+}) => {
     const inputsRef = useRef([]);
 
     useEffect(() => {
@@ -12,8 +32,16 @@ const SixDigitBoxes = ({ value = '', onChange, masked = true, disabled = false, 
         }
     }, [autoFocus]);
 
-    const safeValue = typeof value === 'string' ? value : '';
+    const safeValue = typeof value === 'string' ? value.replace(/\D/g, '').slice(0, 6) : '';
     const digits = Array.from({ length: 6 }, (_, i) => safeValue[i] || '');
+
+    const handleFocus = (index) => {
+        // Cursor kabhi bhi empty gap ke aage na jaye — hamesha next valid slot par land kare
+        if (index > safeValue.length) {
+            const targetIdx = Math.min(safeValue.length, 5);
+            inputsRef.current[targetIdx]?.focus();
+        }
+    };
 
     const handleChange = (index, rawVal) => {
         const clean = rawVal.replace(/\D/g, '');
@@ -23,7 +51,7 @@ const SixDigitBoxes = ({ value = '', onChange, masked = true, disabled = false, 
             return;
         }
 
-        // Autofill ya full 6-digit paste handle karo
+        // Full 6-digit autofill ya paste
         if (clean.length >= 6) {
             const pasted = clean.slice(0, 6);
             onChange(pasted);
@@ -31,11 +59,26 @@ const SixDigitBoxes = ({ value = '', onChange, masked = true, disabled = false, 
             return;
         }
 
-        // Existing box par naya digit type karne par sirf latest digit lo
-        const typedDigit = clean.slice(-1);
+        // Multi-digit partial autofill / drag-drop (2-5 digits)
+        if (clean.length > 1) {
+            const nextArr = [...digits];
+            let cursor = index;
+            for (const ch of clean) {
+                if (cursor > 5) break;
+                nextArr[cursor] = ch;
+                cursor += 1;
+            }
+            const nextStr = nextArr.join('').slice(0, 6);
+            onChange(nextStr);
+            inputsRef.current[Math.min(nextStr.length, 5)]?.focus();
+            return;
+        }
+
+        // Single digit typed
         const nextArr = [...digits];
-        nextArr[index] = typedDigit;
-        onChange(nextArr.join(''));
+        nextArr[index] = clean;
+        const nextStr = nextArr.join('').slice(0, 6);
+        onChange(nextStr);
 
         if (index < 5) {
             inputsRef.current[index + 1]?.focus();
@@ -52,11 +95,17 @@ const SixDigitBoxes = ({ value = '', onChange, masked = true, disabled = false, 
     };
 
     const handleKeyDown = (index, e) => {
-        if (e.key === 'Backspace' && !digits[index] && index > 0) {
-            inputsRef.current[index - 1]?.focus();
+        if (e.key === 'Backspace') {
+            if (!digits[index] && index > 0) {
+                e.preventDefault();
+                const nextArr = [...digits];
+                nextArr[index - 1] = '';
+                onChange(nextArr.join(''));
+                inputsRef.current[index - 1]?.focus();
+            }
         } else if (e.key === 'ArrowLeft' && index > 0) {
             inputsRef.current[index - 1]?.focus();
-        } else if (e.key === 'ArrowRight' && index < 5) {
+        } else if (e.key === 'ArrowRight' && index < Math.min(safeValue.length, 5)) {
             inputsRef.current[index + 1]?.focus();
         }
     };
@@ -68,14 +117,20 @@ const SixDigitBoxes = ({ value = '', onChange, masked = true, disabled = false, 
                 return (
                     <input
                         key={idx}
-                        ref={(el) => (inputsRef.current[idx] = el)}
+                        ref={(el) => {
+                            inputsRef.current[idx] = el;
+                        }}
                         type={masked ? 'password' : 'text'}
                         inputMode="numeric"
-                        autoComplete="new-password"
+                        autoComplete={masked ? 'new-password' : 'one-time-code'}
+                        autoCorrect="off"
+                        spellCheck={false}
                         data-lpignore="true"
+                        aria-label={`${labelPrefix} digit ${idx + 1} of 6`}
                         maxLength={6}
                         disabled={disabled}
                         value={digit}
+                        onFocus={() => handleFocus(idx)}
                         onPaste={handlePaste}
                         onChange={(e) => handleChange(idx, e.target.value)}
                         onKeyDown={(e) => handleKeyDown(idx, e)}
@@ -129,14 +184,40 @@ const WalletPinModalContent = ({
         };
     }, []);
 
-    const wipeSensitiveState = () => {
+    const wipeSensitiveState = useCallback(() => {
         setCurrentPin('');
         setNewPin('');
         setConfirmPin('');
         setPayPin('');
         setOtp('');
         setOtpSent(false);
-    };
+    }, []);
+
+    const handleSafeClose = useCallback(() => {
+        if (submitLockRef.current || loading) return;
+        wipeSensitiveState();
+        if (typeof onClose === 'function') onClose();
+    }, [loading, onClose, wipeSensitiveState]);
+
+    // Body scroll lock while PIN modal is open
+    useEffect(() => {
+        const prevOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        return () => {
+            document.body.style.overflow = prevOverflow;
+        };
+    }, []);
+
+    // Escape key close (processing chalte waqt locked)
+    useEffect(() => {
+        const handleEsc = (e) => {
+            if (e.key === 'Escape') {
+                handleSafeClose();
+            }
+        };
+        document.addEventListener('keydown', handleEsc);
+        return () => document.removeEventListener('keydown', handleEsc);
+    }, [handleSafeClose]);
 
     // 60-second resend OTP countdown
     useEffect(() => {
@@ -182,6 +263,12 @@ const WalletPinModalContent = ({
         if (!/^[0-9]{6}$/.test(newPin)) {
             return toast.error('New PIN must be exactly 6 digits.');
         }
+        if (activeMode === 'CHANGE' && currentPin === newPin) {
+            return toast.error('New PIN must be different from your current PIN.');
+        }
+        if (isWeakPin(newPin)) {
+            return toast.error('Choose a stronger 6-digit PIN (avoid 123456 or repeated digits).');
+        }
         if (newPin !== confirmPin) {
             return toast.error('New PIN and Confirm PIN do not match.');
         }
@@ -198,8 +285,10 @@ const WalletPinModalContent = ({
             const res = await axiosInstance.post('/wallet/pin', payload);
             toast.success(res.data?.message || '6-digit LuxeResin Pay PIN saved!');
             wipeSensitiveState();
+
+            // Close first, then invoke onPinUpdated so Checkout's SETUP -> PAY transition never gets closed by race
+            if (typeof onClose === 'function') onClose();
             if (typeof onPinUpdated === 'function') onPinUpdated();
-            onClose();
         } catch (err) {
             toast.error(err.response?.data?.message || 'Failed to save wallet PIN.');
             if (isMountedRef.current) {
@@ -228,7 +317,17 @@ const WalletPinModalContent = ({
                 setCooldown(60);
             }
         } catch (err) {
-            toast.error(err.response?.data?.message || 'Could not send reset OTP.');
+            const msg = err.response?.data?.message || 'Could not send reset OTP.';
+            toast.error(msg);
+
+            // Backend cooldown seconds ko UI timer ke saath sync karo
+            const waitMatch = String(msg).match(/wait\s+(\d+)\s+second/i);
+            if (waitMatch && isMountedRef.current) {
+                const serverWait = Number(waitMatch[1]);
+                if (Number.isFinite(serverWait) && serverWait > 0) {
+                    setCooldown(Math.min(120, serverWait));
+                }
+            }
         } finally {
             if (isMountedRef.current) setLoading(false);
             submitLockRef.current = false;
@@ -246,6 +345,9 @@ const WalletPinModalContent = ({
         if (!/^[0-9]{6}$/.test(newPin)) {
             return toast.error('New PIN must be exactly 6 digits.');
         }
+        if (isWeakPin(newPin)) {
+            return toast.error('Choose a stronger 6-digit PIN (avoid 123456 or repeated digits).');
+        }
         if (newPin !== confirmPin) {
             return toast.error('New PIN and Confirm PIN do not match.');
         }
@@ -260,11 +362,15 @@ const WalletPinModalContent = ({
             });
             toast.success(res.data?.message || 'Wallet PIN reset successfully!');
             wipeSensitiveState();
-            if (typeof onPinUpdated === 'function') onPinUpdated();
+
             if (mode === 'PAY') {
+                if (typeof onPinUpdated === 'function') {
+                    await onPinUpdated();
+                }
                 if (isMountedRef.current) setActiveMode('PAY');
             } else {
-                onClose();
+                if (typeof onClose === 'function') onClose();
+                if (typeof onPinUpdated === 'function') onPinUpdated();
             }
         } catch (err) {
             toast.error(err.response?.data?.message || 'OTP verification failed.');
@@ -275,13 +381,21 @@ const WalletPinModalContent = ({
         }
     };
 
+    const parsedAmount = Number(amountInRupees);
     const hasValidAmount =
         amountInRupees !== null &&
         amountInRupees !== undefined &&
-        Number.isFinite(Number(amountInRupees));
+        amountInRupees !== '' &&
+        Number.isFinite(parsedAmount) &&
+        parsedAmount > 0;
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F2752]/75 backdrop-blur-md p-4 overflow-y-auto">
+        <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="wallet-pin-modal-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F2752]/75 backdrop-blur-md p-4 overflow-y-auto"
+        >
             <style>{`
                 @keyframes pinModalPop {
                     0% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.96); }
@@ -315,10 +429,7 @@ const WalletPinModalContent = ({
                 <button
                     type="button"
                     disabled={loading}
-                    onClick={() => {
-                        wipeSensitiveState();
-                        onClose();
-                    }}
+                    onClick={handleSafeClose}
                     className="absolute top-4 right-4 w-8 h-8 rounded-full bg-[#E5EFFA] hover:bg-[#462E25] text-[#462E25] hover:text-[#F7ECE6] flex items-center justify-center text-xs font-black transition-colors cursor-pointer disabled:opacity-40"
                     aria-label="Close PIN modal"
                 >
@@ -335,7 +446,10 @@ const WalletPinModalContent = ({
                         LuxeResin Pay Security
                     </div>
 
-                    <h3 className="text-xl font-black tracking-tight text-[#462E25] pt-0.5">
+                    <h3
+                        id="wallet-pin-modal-title"
+                        className="text-xl font-black tracking-tight text-[#462E25] pt-0.5"
+                    >
                         {activeMode === 'PAY' && (title || 'Authorize Instant Payment')}
                         {activeMode === 'SETUP' && 'Create Your 6-Digit Vault PIN'}
                         {activeMode === 'CHANGE' && 'Update LuxeResin Pay PIN'}
@@ -345,7 +459,7 @@ const WalletPinModalContent = ({
                     {activeMode === 'PAY' && hasValidAmount && (
                         <div className="inline-block px-5 py-2 rounded-2xl bg-[#F4F8FD] border border-[#2B5CA8]/20 mt-1">
                             <p className="text-2xl font-black text-[#462E25] tracking-tight">
-                                ₹{Number(amountInRupees).toLocaleString('en-IN')}
+                                ₹{parsedAmount.toLocaleString('en-IN')}
                             </p>
                         </div>
                     )}
@@ -369,6 +483,7 @@ const WalletPinModalContent = ({
                             masked
                             disabled={loading}
                             autoFocus
+                            labelPrefix="Wallet PIN"
                         />
 
                         <div className="flex items-center justify-between text-[11px] pt-1 px-1">
@@ -377,11 +492,12 @@ const WalletPinModalContent = ({
                             </span>
                             <button
                                 type="button"
+                                disabled={loading}
                                 onClick={() => {
                                     wipeSensitiveState();
                                     setActiveMode('FORGOT');
                                 }}
-                                className="text-[#2B5CA8] hover:text-[#462E25] font-extrabold transition-colors cursor-pointer"
+                                className="text-[#2B5CA8] hover:text-[#462E25] font-extrabold transition-colors cursor-pointer disabled:opacity-40"
                             >
                                 Forgot PIN?
                             </button>
@@ -411,6 +527,7 @@ const WalletPinModalContent = ({
                                     masked
                                     disabled={loading}
                                     autoFocus
+                                    labelPrefix="Current PIN"
                                 />
                             </div>
                         )}
@@ -425,6 +542,7 @@ const WalletPinModalContent = ({
                                 masked
                                 disabled={loading}
                                 autoFocus={activeMode === 'SETUP'}
+                                labelPrefix="New PIN"
                             />
                         </div>
 
@@ -437,6 +555,7 @@ const WalletPinModalContent = ({
                                 onChange={setConfirmPin}
                                 masked
                                 disabled={loading}
+                                labelPrefix="Confirm PIN"
                             />
                         </div>
 
@@ -444,11 +563,12 @@ const WalletPinModalContent = ({
                             <div className="text-right">
                                 <button
                                     type="button"
+                                    disabled={loading}
                                     onClick={() => {
                                         wipeSensitiveState();
                                         setActiveMode('FORGOT');
                                     }}
-                                    className="text-[11px] text-[#2B5CA8] hover:text-[#462E25] font-extrabold transition-colors cursor-pointer"
+                                    className="text-[11px] text-[#2B5CA8] hover:text-[#462E25] font-extrabold transition-colors cursor-pointer disabled:opacity-40"
                                 >
                                     Forgot current PIN? Reset via Email OTP
                                 </button>
@@ -483,10 +603,30 @@ const WalletPinModalContent = ({
                                     type="button"
                                     disabled={loading || cooldown > 0}
                                     onClick={handleSendResetOtp}
-                                    className="pin-btn-sheen relative overflow-hidden w-full py-3.5 rounded-full bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-xs font-extrabold uppercase tracking-[0.2em] shadow-[0_14px_28px_-10px_rgba(16,32,68,0.55)] hover:-translate-y-0.5 transition-all cursor-pointer disabled:opacity-45 disabled:hover:translate-y-0"
+                                    className="pin-btn-sheen relative overflow-hidden w-full py-3.5 rounded-full bg-[#462E25] hover:bg-[#35221B] text-[#F7ECE6] text-xs font-extrabold uppercase tracking-[0.2em] shadow-[0_14px_28px_-10px_rgba(16,32,68,0.55)] hover:-translate-y-0.5 transition-all cursor-pointer disabled:opacity-45 disabled:hover:translate-y-0 disabled:cursor-not-allowed"
                                 >
-                                    {loading ? 'Sending OTP...' : 'Send Reset OTP to Email'}
+                                    {loading
+                                        ? 'Sending OTP...'
+                                        : cooldown > 0
+                                        ? `Wait ${cooldown}s to Request OTP`
+                                        : 'Send Reset OTP to Email'}
                                 </button>
+
+                                {(mode === 'PAY' || mode === 'CHANGE') && (
+                                    <div className="text-center">
+                                        <button
+                                            type="button"
+                                            disabled={loading}
+                                            onClick={() => {
+                                                wipeSensitiveState();
+                                                setActiveMode(mode);
+                                            }}
+                                            className="text-[11px] text-[#462E25]/70 hover:text-[#462E25] font-bold transition-colors cursor-pointer disabled:opacity-40"
+                                        >
+                                            {mode === 'PAY' ? '← Back to Pay' : '← Back to Change PIN'}
+                                        </button>
+                                    </div>
+                                )}
                             </div>
                         ) : (
                             <form onSubmit={handleResetWithOtp} className="space-y-4">
@@ -500,6 +640,7 @@ const WalletPinModalContent = ({
                                         masked={false}
                                         disabled={loading}
                                         autoFocus
+                                        labelPrefix="Email OTP"
                                     />
                                 </div>
 
@@ -512,6 +653,7 @@ const WalletPinModalContent = ({
                                         onChange={setNewPin}
                                         masked
                                         disabled={loading}
+                                        labelPrefix="New PIN"
                                     />
                                 </div>
 
@@ -524,6 +666,7 @@ const WalletPinModalContent = ({
                                         onChange={setConfirmPin}
                                         masked
                                         disabled={loading}
+                                        labelPrefix="Confirm PIN"
                                     />
                                 </div>
 
@@ -536,16 +679,17 @@ const WalletPinModalContent = ({
                                     >
                                         {cooldown > 0 ? `Resend OTP in ${cooldown}s` : 'Resend OTP'}
                                     </button>
-                                    {mode === 'PAY' && (
+                                    {(mode === 'PAY' || mode === 'CHANGE') && (
                                         <button
                                             type="button"
+                                            disabled={loading}
                                             onClick={() => {
                                                 wipeSensitiveState();
-                                                setActiveMode('PAY');
+                                                setActiveMode(mode);
                                             }}
-                                            className="text-[#462E25]/70 hover:text-[#462E25] font-bold transition-colors cursor-pointer"
+                                            className="text-[#462E25]/70 hover:text-[#462E25] font-bold transition-colors cursor-pointer disabled:opacity-40"
                                         >
-                                            ← Back to Pay
+                                            {mode === 'PAY' ? '← Back to Pay' : '← Back'}
                                         </button>
                                     )}
                                 </div>
