@@ -21,7 +21,8 @@ export { default as orderController } from './order/orderController.js';
 export { default as couponController } from './order/couponController.js';
 
 // --- CUSTOM ART REQUEST Controller ---
-export { default as customArtController } from './order/customArtController.js';
+export { default as bespokeConfigController } from './bespoke/bespokeConfigController.js';
+export { default as customArtController } from './bespoke/customArtController.js';
 
 // --- Payment Controller ---
 export { default as paymentController } from './payment/paymentController.js'

@@ -7,7 +7,7 @@ import walletService from '../../services/walletService.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
 import sendEmail from '../../utils/sendEmail.js';
 import { finalizeStandardOrderPayment } from '../payment/paymentController.js';
-import { finalizeBespokePayment } from '../order/customArtController.js';
+import { finalizeBespokePayment } from '../bespoke/customArtController.js';
 
 const razorpayInstance = new Razorpay({
     key_id: process.env.RAZORPAY_KEY_ID,

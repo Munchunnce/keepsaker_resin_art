@@ -8,6 +8,7 @@ export { default as Review } from './review.js';
 export { default as Coupon } from './coupon.js';
 export { default as CouponRedemption } from './CouponRedemption.js';
 export { default as CustomArtRequest } from './customArtRequest.js';
+export { default as BespokeConfig } from './BespokeConfig.js';
 export { default as Wallet } from './wallet.js';
 export { default as WalletTransaction } from './walletTransaction.js';
 export { default as StoreSettings } from './StoreSettings.js';

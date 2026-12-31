@@ -12,6 +12,7 @@ import {
     cartController,
     orderController,
     couponController,
+    bespokeConfigController,
     customArtController,
     paymentController,
     walletController,
@@ -176,13 +177,22 @@ router.delete("/product/review/:reviewId/reply", auth, admin, reviewController.d
 // ==========================================
 // 11. CUSTOM ART (BESPOKE) ROUTES
 // ==========================================
+router.get("/custom-art/config", bespokeConfigController.getPublicConfig);
 router.post("/custom-art", auth, uploadWriteLimiter, upload.single("image"), customArtController.submitRequest);
 router.get("/custom-art/my-requests", auth, customArtController.getMyRequests);
+router.put("/custom-art/:id/withdraw", auth, walletSensitiveLimiter, customArtController.withdrawUnpaidRequest);
+router.post("/custom-art/:id/apply-coupon", auth, couponLimiter, customArtController.previewCoupon);
 router.post("/custom-art/:id/create-payment", auth, walletSensitiveLimiter, customArtController.createRazorpayOrder);
 router.post("/custom-art/:id/verify-payment", auth, walletSensitiveLimiter, customArtController.verifyRazorpayPayment);
 router.post("/custom-art/:id/pay-wallet", auth, walletSensitiveLimiter, customArtController.payWithWallet);
+
+router.get("/admin/custom-art/config", auth, admin, bespokeConfigController.getAdminConfig);
+router.put("/admin/custom-art/config", auth, admin, bespokeConfigController.updateAdminConfig);
 router.get("/admin/custom-art", auth, admin, customArtController.getAllRequests);
 router.put("/admin/custom-art/:id", auth, admin, customArtController.updateRequest);
+router.patch("/admin/custom-art/:id/shipment", auth, admin, customArtController.updateShipment);
+router.post("/admin/custom-art/:id/wip-photo", auth, admin, uploadWriteLimiter, upload.single("image"), customArtController.uploadWipPhoto);
+router.delete("/admin/custom-art/:id/wip-photo/:photoId", auth, admin, customArtController.deleteWipPhoto);
 
 // COD Risk Guard Routes
 router.get("/store/cod-policy", auth, storeSettingsController.getCodPolicy);

@@ -18,19 +18,46 @@ const normalizeExpiryDate = (rawExpiry) => {
     return new Date(rawExpiry);
 };
 
-// Shared Infinite-Scale Dual Check (New CouponRedemption + Legacy usedBy fallback)
+// Shared Infinite-Scale Dual Check (Transaction-Safe Sequential + Non-Tx Parallel)
 export const hasUserRedeemedCoupon = async (couponId, userId, session = null) => {
-    const redemptionQuery = CouponRedemption.exists({ coupon: couponId, user: userId }).maxTimeMS(2500);
-    const legacyQuery = Coupon.exists({ _id: couponId, usedBy: userId }).maxTimeMS(2500);
-
     if (session) {
-        redemptionQuery.session(session);
-        legacyQuery.session(session);
+        const newRedemption = await CouponRedemption.exists({
+            coupon: couponId,
+            user: userId,
+        })
+            .session(session)
+            .maxTimeMS(2500);
+        if (newRedemption) return true;
+
+        const legacyRedemption = await Coupon.exists({
+            _id: couponId,
+            usedBy: userId,
+        })
+            .session(session)
+            .maxTimeMS(2500);
+        return Boolean(legacyRedemption);
     }
 
-    const [newRedemption, legacyRedemption] = await Promise.all([redemptionQuery, legacyQuery]);
+    const [newRedemption, legacyRedemption] = await Promise.all([
+        CouponRedemption.exists({ coupon: couponId, user: userId }).maxTimeMS(2500),
+        Coupon.exists({ _id: couponId, usedBy: userId }).maxTimeMS(2500),
+    ]);
     return Boolean(newRedemption || legacyRedemption);
 };
+
+// Shared Infinite-Scale Dual Check (New CouponRedemption + Legacy usedBy fallback)
+// export const hasUserRedeemedCoupon = async (couponId, userId, session = null) => {
+//     const redemptionQuery = CouponRedemption.exists({ coupon: couponId, user: userId }).maxTimeMS(2500);
+//     const legacyQuery = Coupon.exists({ _id: couponId, usedBy: userId }).maxTimeMS(2500);
+
+//     if (session) {
+//         redemptionQuery.session(session);
+//         legacyQuery.session(session);
+//     }
+
+//     const [newRedemption, legacyRedemption] = await Promise.all([redemptionQuery, legacyQuery]);
+//     return Boolean(newRedemption || legacyRedemption);
+// };
 
 const couponController = {
     // 1. CREATE COUPON (Admin)

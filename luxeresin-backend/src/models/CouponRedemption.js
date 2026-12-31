@@ -19,6 +19,11 @@ const couponRedemptionSchema = new mongoose.Schema(
             ref: 'Order',
             default: null,
         },
+        customArtRequest: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'CustomArtRequest',
+            default: null,
+        },
         code: {
             type: String,
             required: true,
@@ -35,6 +40,7 @@ const couponRedemptionSchema = new mongoose.Schema(
 // DB-Level Anti-Double-Use & Anti-Race Lock (1 user = 1 redemption per coupon, infinite users supported)
 couponRedemptionSchema.index({ coupon: 1, user: 1 }, { unique: true });
 couponRedemptionSchema.index({ order: 1 }, { sparse: true });
+couponRedemptionSchema.index({ customArtRequest: 1 }, { sparse: true });
 couponRedemptionSchema.index({ user: 1, createdAt: -1 });
 
 const CouponRedemption = mongoose.model(
