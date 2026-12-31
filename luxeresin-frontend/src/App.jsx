@@ -51,7 +51,7 @@ const AdminCustomers = lazy(() => import('./pages/admin/AdminCustomers.jsx'));
 
 // Wishlist & Socket
 import { syncGuestWishlist, setWishlistLive } from './features/wishlist/wishlistSlice';
-import { createAuthenticatedSocket } from './utils/socket';
+import { acquireSharedSocket, destroySharedSocket } from './utils/socket';
 
 // SEO Hook
 import { useSEO } from './hooks/useSEO';
@@ -249,9 +249,11 @@ function App() {
     useEffect(() => {
         if (!isAuthenticated) return;
 
-        const socket = createAuthenticatedSocket();
+        let active = true;
+        const { socket, release } = acquireSharedSocket();
 
         const handleConnect = () => {
+            if (!active) return;
             setAppSocket(socket);
             if (isAdmin) {
                 socket.emit('presence:sync');
@@ -265,7 +267,7 @@ function App() {
         };
 
         const handleForceLogout = ({ reason } = {}) => {
-            socket.disconnect();
+            destroySharedSocket();
             localStorage.removeItem('accessToken');
             localStorage.removeItem('access_token');
             localStorage.removeItem('token');
@@ -289,10 +291,11 @@ function App() {
         }
 
         return () => {
+            active = false;
             socket.off('connect', handleConnect);
             socket.off('wishlist-updated', handleWishlistUpdate);
             socket.off('account:force_logout', handleForceLogout);
-            socket.disconnect();
+            release();
         };
     }, [dispatch, isAuthenticated, isAdmin]);
 

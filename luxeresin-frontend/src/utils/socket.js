@@ -14,7 +14,7 @@ export const getSocketUrl = () => {
     }
 };
 
-// Har connect aur auto-reconnect par latest in-memory JWT bhejega (private user_<id> & admins_room ke liye mandatory)
+// Standalone socket factory (kept backward-compatible for any isolated consumers)
 export const createAuthenticatedSocket = () =>
     io(getSocketUrl(), {
         withCredentials: true,
@@ -25,3 +25,37 @@ export const createAuthenticatedSocket = () =>
         reconnectionAttempts: 10,
         reconnectionDelay: 1500,
     });
+
+// Reference-counted Shared Socket Singleton (1 WebSocket per browser tab)
+let sharedSocket = null;
+let sharedRefCount = 0;
+
+export const acquireSharedSocket = () => {
+    if (!sharedSocket || !sharedSocket.active) {
+        sharedSocket = createAuthenticatedSocket();
+        sharedRefCount = 0;
+    }
+    sharedRefCount += 1;
+
+    let released = false;
+    const release = () => {
+        if (released) return;
+        released = true;
+        sharedRefCount = Math.max(0, sharedRefCount - 1);
+        if (sharedRefCount === 0 && sharedSocket) {
+            sharedSocket.disconnect();
+            sharedSocket = null;
+        }
+    };
+
+    return { socket: sharedSocket, release };
+};
+
+// Immediate hard teardown (used on force-logout / account restriction)
+export const destroySharedSocket = () => {
+    sharedRefCount = 0;
+    if (sharedSocket) {
+        sharedSocket.disconnect();
+        sharedSocket = null;
+    }
+};

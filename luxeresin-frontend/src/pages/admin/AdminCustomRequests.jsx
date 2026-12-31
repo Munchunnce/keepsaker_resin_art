@@ -10,11 +10,17 @@ import {
     deleteCustomArtWipPhoto,
     updateCustomArtLive,
 } from '../../features/customArt/customArtSlice';
-import { createAuthenticatedSocket } from '../../utils/socket';
+import { acquireSharedSocket } from '../../utils/socket';
 import {
     canDownloadBespokeInvoice,
     downloadBespokeInvoicePdf,
 } from '../../utils/downloadInvoice';
+import {
+    extractBespokePhone,
+    getBespokeWhatsAppMeta,
+    buildBespokeWhatsAppMessage,
+    openWhatsAppAlert,
+} from '../../utils/whatsappAlert';
 import toast from 'react-hot-toast';
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
@@ -104,6 +110,28 @@ const BespokeRequestCard = ({
     const selectedAddons = Array.isArray(req.selectedAddons) ? req.selectedAddons : [];
     const safeRefImage = isSafeHttpUrl(req.referenceImage) ? req.referenceImage : '';
     const safeTrackingUrl = isSafeHttpUrl(req.shipment?.trackingUrl) ? req.shipment.trackingUrl : '';
+
+    // 1-Click WhatsApp Client Alert Meta
+    const clientWhatsAppPhone = extractBespokePhone(req);
+    const whatsAppMeta = getBespokeWhatsAppMeta(req);
+
+    const handleSendWhatsApp = () => {
+        const message = buildBespokeWhatsAppMessage(req);
+        const hadPhone = openWhatsAppAlert({ phone: clientWhatsAppPhone, message });
+        if (!hadPhone) {
+            toast('Opening WhatsApp — pick the client contact to send.', { icon: '💬' });
+        }
+    };
+
+    const handleCopyWhatsAppMessage = async () => {
+        try {
+            const message = buildBespokeWhatsAppMessage(req);
+            await navigator.clipboard.writeText(message);
+            toast.success('WhatsApp message copied! 📋');
+        } catch {
+            toast.error('Could not copy message.');
+        }
+    };
 
     const handleSave = async (e) => {
         e.preventDefault();
@@ -220,6 +248,8 @@ const BespokeRequestCard = ({
                                     <img
                                         src={safeRefImage}
                                         alt={req.theme}
+                                        loading="lazy"
+                                        decoding="async"
                                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                                     />
                                     <a
@@ -289,6 +319,8 @@ const BespokeRequestCard = ({
                                                 <img
                                                     src={photo.url}
                                                     alt={photo.caption || 'WIP Progress'}
+                                                    loading="lazy"
+                                                    decoding="async"
                                                     className="w-full h-full object-cover"
                                                 />
                                             </a>
@@ -485,7 +517,7 @@ const BespokeRequestCard = ({
                                     <span>Balance Due:</span>
                                     <span className="text-emerald-400 font-mono">
                                         ₹{Math.max(0, effectiveTotal - paidAmount).toLocaleString('en-IN')}
-                                    </span> 
+                                    </span>
                                 </p>
                                 {canDownloadBespokeInvoice(req) && (
                                     <button
@@ -656,8 +688,8 @@ const BespokeRequestCard = ({
                     </div>
                 </div>
 
-                {/* 3. RIGHT: ADMIN QUOTATION & STATUS FORM */}
-                <div className="lg:col-span-4 bg-[#111111] p-5 rounded-xl border border-white/5 flex flex-col justify-between">
+                {/* 3. RIGHT: ADMIN QUOTATION, STATUS FORM & 1-CLICK WHATSAPP ALERT */}
+                <div className="lg:col-span-4 bg-[#111111] p-5 rounded-xl border border-white/5 flex flex-col justify-between gap-4">
                     <form onSubmit={handleSave} className="space-y-4">
                         <div className="flex items-center justify-between border-b border-white/10 pb-3">
                             <h4 className="text-xs font-black uppercase tracking-[0.2em] text-[#D4AF37]">
@@ -764,6 +796,34 @@ const BespokeRequestCard = ({
                             {updating ? 'Updating Vault...' : 'Update Request'}
                         </button>
                     </form>
+
+                    {/* 1-CLICK WHATSAPP CLIENT ALERT STRIP */}
+                    {!isClosedUnpaid && (
+                        <div className="pt-3 border-t border-white/10 space-y-2">
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={handleSendWhatsApp}
+                                    className="flex-1 py-2.5 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-500/40 text-[10px] font-black uppercase tracking-[0.16em] transition-colors cursor-pointer"
+                                >
+                                    💬 {whatsAppMeta.label} ↗
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleCopyWhatsAppMessage}
+                                    title="Copy ready-made message"
+                                    className="px-3 py-2.5 rounded-lg bg-white/5 hover:bg-white/15 text-gray-300 hover:text-white border border-white/10 text-[10px] font-black uppercase tracking-wider transition-colors cursor-pointer"
+                                >
+                                    Copy
+                                </button>
+                            </div>
+                            <p className="text-[9px] text-gray-500 font-semibold">
+                                {clientWhatsAppPhone
+                                    ? `Direct WhatsApp ready (+${clientWhatsAppPhone})`
+                                    : 'No phone saved yet — opens WhatsApp to pick contact'}
+                            </p>
+                        </div>
+                    )}
                 </div>
             </div>
         </div>
@@ -1449,9 +1509,9 @@ const AdminCustomRequests = () => {
 
     // REALTIME PRIVATE ADMIN SOCKET LISTENER (Zero Refresh Required)
     useEffect(() => {
-        const socket = createAuthenticatedSocket();
+        const { socket, release } = acquireSharedSocket();
 
-        socket.on('custom-art-updated', (updatedReq) => {
+        const handleCustomArtUpdated = (updatedReq) => {
             if (!updatedReq?._id) return;
 
             const prevReq = requestsRef.current.find((r) => r._id === updatedReq._id);
@@ -1474,7 +1534,10 @@ const AdminCustomRequests = () => {
                 updatedReq.paymentStatus === 'COMPLETED'
             ) {
                 const paidAmt = Number(
-                    updatedReq.amountPaid || updatedReq.finalPayableAmount || updatedReq.estimatedPrice || 0
+                    updatedReq.amountPaid ||
+                        updatedReq.finalPayableAmount ||
+                        updatedReq.estimatedPrice ||
+                        0
                 );
                 const method =
                     updatedReq.paymentMethod === 'LUXERESIN_PAY' ? 'LuxeResin Pay' : 'Razorpay';
@@ -1490,10 +1553,13 @@ const AdminCustomRequests = () => {
                     id: `bespoke-withdrawn-${updatedReq._id}`,
                 });
             }
-        });
+        };
+
+        socket.on('custom-art-updated', handleCustomArtUpdated);
 
         return () => {
-            socket.disconnect();
+            socket.off('custom-art-updated', handleCustomArtUpdated);
+            release();
         };
     }, [dispatch]);
 

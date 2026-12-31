@@ -14,7 +14,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import axiosInstance from '../services/axiosInstance';
 import WalletPinModal from '../components/wallet/WalletPinModal';
 import toast from 'react-hot-toast';
-import { createAuthenticatedSocket } from '../utils/socket';
+import { acquireSharedSocket } from '../utils/socket';
 import { loadRazorpayScript } from '../utils/loadRazorpay';
 import { canDownloadOrderInvoice, downloadOrderInvoicePdf, canDownloadBespokeInvoice, downloadBespokeInvoicePdf } from '../utils/downloadInvoice';
 
@@ -249,9 +249,9 @@ const MyOrders = () => {
 
     // 2. AUTHENTICATED PRIVATE SOCKET.IO (Standard + Bespoke + Live Wallet + Rich Toasts)
     useEffect(() => {
-        const socket = createAuthenticatedSocket();
+        const { socket, release } = acquireSharedSocket();
 
-        socket.on('order-status-updated', (updatedOrder) => {
+        const handleOrderStatusUpdated = (updatedOrder) => {
             if (!updatedOrder?._id) return;
 
             const orderUserId =
@@ -285,9 +285,9 @@ const MyOrders = () => {
                     }
                 );
             }
-        });
+        };
 
-        socket.on('custom-art-updated', (updatedReq) => {
+        const handleCustomArtUpdated = (updatedReq) => {
             if (!updatedReq?._id) return;
 
             const reqUserId =
@@ -302,7 +302,6 @@ const MyOrders = () => {
             const prevReq = myRequestsMapRef.current.get(updatedReq._id);
             dispatch(updateCustomArtLive(updatedReq));
 
-            // Keep open checkout modal synced or auto-close if settled/cancelled externally
             if (selectedRequestIdRef.current === updatedReq._id) {
                 if (
                     updatedReq.paymentStatus === 'COMPLETED' ||
@@ -363,16 +362,23 @@ const MyOrders = () => {
                     );
                 }
             }
-        });
+        };
 
-        socket.on('wallet-balance-updated', (payload) => {
+        const handleWalletBalanceUpdated = (payload) => {
             if (payload?.wallet) {
                 setWallet((prev) => ({ ...(prev || {}), ...payload.wallet }));
             }
-        });
+        };
+
+        socket.on('order-status-updated', handleOrderStatusUpdated);
+        socket.on('custom-art-updated', handleCustomArtUpdated);
+        socket.on('wallet-balance-updated', handleWalletBalanceUpdated);
 
         return () => {
-            socket.disconnect();
+            socket.off('order-status-updated', handleOrderStatusUpdated);
+            socket.off('custom-art-updated', handleCustomArtUpdated);
+            socket.off('wallet-balance-updated', handleWalletBalanceUpdated);
+            release();
         };
     }, [dispatch, currentUserId]);
 

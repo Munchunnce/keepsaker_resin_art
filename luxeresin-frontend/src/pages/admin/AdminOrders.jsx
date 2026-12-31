@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchAllOrders, updateOrderLive, updateOrderStatus } from '../../features/order/orderSlice';
-import { createAuthenticatedSocket } from '../../utils/socket';
+import { acquireSharedSocket } from '../../utils/socket';
 import axiosInstance from '../../services/axiosInstance';
 import { canDownloadOrderInvoice, downloadOrderInvoicePdf } from '../../utils/downloadInvoice';
 import toast from 'react-hot-toast';
@@ -190,9 +190,9 @@ const AdminOrders = () => {
     useEffect(() => {
         if (!isAdmin) return;
 
-        const socket = createAuthenticatedSocket();
+        const { socket, release } = acquireSharedSocket();
 
-        socket.on('new-order-placed', (newOrder) => {
+        const handleNewOrder = (newOrder) => {
             const shortId = newOrder?._id ? newOrder._id.slice(-6).toUpperCase() : 'NEW';
             toast.success(`🚨 New Order Alert! #${shortId} placed just now.`, {
                 style: { background: '#0a0a0a', color: '#D4AF37', border: '1px solid #D4AF37' },
@@ -206,24 +206,31 @@ const AdminOrders = () => {
                     search: current.debouncedSearch,
                 })
             );
-        });
+        };
 
-        socket.on('order-cancelled-by-customer', (cancelledOrder) => {
+        const handleOrderCancelled = (cancelledOrder) => {
             const shortId = cancelledOrder?._id ? cancelledOrder._id.slice(-6).toUpperCase() : '';
             toast.error(`⚠️ Order #${shortId} was cancelled by customer.`);
             if (cancelledOrder?._id) {
                 dispatch(updateOrderLive(cancelledOrder));
             }
-        });
+        };
 
-        socket.on('order-status-updated', (updatedOrder) => {
+        const handleOrderStatusUpdated = (updatedOrder) => {
             if (updatedOrder?._id) {
                 dispatch(updateOrderLive(updatedOrder));
             }
-        });
+        };
+
+        socket.on('new-order-placed', handleNewOrder);
+        socket.on('order-cancelled-by-customer', handleOrderCancelled);
+        socket.on('order-status-updated', handleOrderStatusUpdated);
 
         return () => {
-            socket.disconnect();
+            socket.off('new-order-placed', handleNewOrder);
+            socket.off('order-cancelled-by-customer', handleOrderCancelled);
+            socket.off('order-status-updated', handleOrderStatusUpdated);
+            release();
         };
     }, [dispatch, isAdmin]);
 

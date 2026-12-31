@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import axiosInstance from '../../services/axiosInstance';
-import { createAuthenticatedSocket } from '../../utils/socket';
+import { acquireSharedSocket } from '../../utils/socket';
 import toast from 'react-hot-toast';
 import {
     AreaChart,
@@ -189,7 +189,7 @@ const AdminDashboard = () => {
     // Live Socket Sync (Standard Orders + Bespoke Commissions — never reconnects on range change)
     useEffect(() => {
         let isMounted = true;
-        const socket = createAuthenticatedSocket();
+        const { socket, release } = acquireSharedSocket();
 
         const syncOnLiveEvent = async () => {
             try {
@@ -215,7 +215,11 @@ const AdminDashboard = () => {
 
         return () => {
             isMounted = false;
-            socket.disconnect();
+            socket.off('new-order-placed', syncOnLiveEvent);
+            socket.off('order-status-updated', syncOnLiveEvent);
+            socket.off('order-cancelled-by-customer', syncOnLiveEvent);
+            socket.off('custom-art-updated', syncOnLiveEvent);
+            release();
         };
     }, []);
 
