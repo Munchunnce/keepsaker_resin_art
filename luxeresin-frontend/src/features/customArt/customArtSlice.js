@@ -9,13 +9,16 @@ const ACTIVE_UNPAID_STATUSES = new Set([
     'AWAITING_ADVANCE',
 ]);
 
-const countActiveUnpaid = (list = []) =>
-    list.filter(
+const countActiveUnpaid = (list = []) => {
+    const now = Date.now();
+    return list.filter(
         (r) =>
             ACTIVE_UNPAID_STATUSES.has(r?.status) &&
             r?.paymentStatus !== 'COMPLETED' &&
-            r?.paymentStatus !== 'REFUNDED'
+            r?.paymentStatus !== 'REFUNDED' &&
+            (!r?.quoteExpiresAt || new Date(r.quoteExpiresAt).getTime() > now)
     ).length;
+};
 
 const upsertById = (list, item, prependIfMissing = false) => {
     if (!item?._id) return;

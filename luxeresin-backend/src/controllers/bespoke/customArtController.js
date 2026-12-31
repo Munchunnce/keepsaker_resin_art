@@ -647,12 +647,18 @@ const customArtController = {
             }
 
             // STEP 3: Load Live Dynamic Admin Config + Anti-Bot Active Unpaid Quota Check (BEFORE Cloudinary!)
+            const now = new Date();
             const [config, activeUnpaidCount] = await Promise.all([
                 BespokeConfig.getActiveConfig(),
                 CustomArtRequest.countDocuments({
                     user: req.user._id,
                     status: { $in: ACTIVE_UNPAID_STATUSES },
                     paymentStatus: { $nin: ['COMPLETED', 'REFUNDED'] },
+                    $or: [
+                        { quoteExpiresAt: null },
+                        { quoteExpiresAt: { $exists: false } },
+                        { quoteExpiresAt: { $gt: now } },
+                    ],
                 }).maxTimeMS(2500),
             ]);
 
@@ -901,11 +907,13 @@ const customArtController = {
                 BespokeConfig.getActiveConfig(),
             ]);
 
+            const now = new Date();
             const activeUnpaidCount = requests.filter(
                 (r) =>
                     UNPAID_QUOTE_STATUSES.has(r.status) &&
                     r.paymentStatus !== 'COMPLETED' &&
-                    r.paymentStatus !== 'REFUNDED'
+                    r.paymentStatus !== 'REFUNDED' &&
+                    (!r.quoteExpiresAt || new Date(r.quoteExpiresAt) > now)
             ).length;
 
             return res.status(200).json({

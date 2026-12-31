@@ -186,7 +186,7 @@ const AdminDashboard = () => {
         };
     }, [appliedQuery]);
 
-    // Live Socket Sync (Never reconnects on range change)
+    // Live Socket Sync (Standard Orders + Bespoke Commissions — never reconnects on range change)
     useEffect(() => {
         let isMounted = true;
         const socket = createAuthenticatedSocket();
@@ -211,6 +211,7 @@ const AdminDashboard = () => {
         socket.on('new-order-placed', syncOnLiveEvent);
         socket.on('order-status-updated', syncOnLiveEvent);
         socket.on('order-cancelled-by-customer', syncOnLiveEvent);
+        socket.on('custom-art-updated', syncOnLiveEvent);
 
         return () => {
             isMounted = false;
@@ -330,6 +331,7 @@ const AdminDashboard = () => {
 
     const breakdown = dashboard?.orderStatusBreakdown || {};
     const pm = dashboard?.periodMetrics || {};
+    const bm = dashboard?.bespokeMetrics || {};
     const split = dashboard?.paymentMethodSplit || {};
     const topStates = Array.isArray(dashboard?.topStates) ? dashboard.topStates : [];
     const chartData = formatChartData(dashboard?.revenueSeries);
@@ -345,6 +347,8 @@ const AdminDashboard = () => {
 
     const rtoRate = Number(pm.rtoRatePercent || 0);
     const isHighRto = rtoRate >= 12;
+
+    const pendingBespokeReview = Number(bm.pendingReviewCount || 0);
 
     const paymentChannels = [
         {
@@ -396,7 +400,7 @@ const AdminDashboard = () => {
                         </div>
                     </div>
                     <p className="text-xs font-bold text-gray-500 uppercase tracking-widest mt-2">
-                        Revenue Intelligence, RTO Shield &amp; GST Vault •{' '}
+                        Revenue Intelligence, Bespoke Pulse, RTO Shield &amp; GST Vault •{' '}
                         <span className="text-gray-300 font-mono">{activeRangeLabel}</span>
                     </p>
                 </div>
@@ -523,7 +527,8 @@ const AdminDashboard = () => {
                     </h3>
                     <p className="text-[11px] font-bold text-gray-400 mt-2">
                         {pm.rtoCount || 0} RTOs (₹{Number(pm.rtoValue || 0).toLocaleString('en-IN')})
-                        • {pm.cancelledCount || 0} Cancelled
+                        {' • '}
+                        {pm.cancelledCount || 0} Cancelled
                     </p>
                 </div>
 
@@ -548,7 +553,7 @@ const AdminDashboard = () => {
             </div>
 
             {/* ROW 2: LIVE OPERATIONS PULSE STRIP */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-8">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-6">
                 {[
                     {
                         label: 'Placed (To Pack)',
@@ -593,6 +598,85 @@ const AdminDashboard = () => {
                 ))}
             </div>
 
+            {/* ROW 2B: BESPOKE STUDIO LIVE PULSE */}
+            <div className="mb-8 p-5 rounded-2xl bg-[#0a0a0a] border border-[#D4AF37]/25 shadow-xl">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                    <div className="flex items-center gap-2.5">
+                        <span className="text-[10px] font-black uppercase tracking-[0.22em] text-[#D4AF37]">
+                            ✦ Bespoke Studio Pulse
+                        </span>
+                        {pendingBespokeReview > 0 && (
+                            <span className="px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/35 animate-pulse">
+                                {pendingBespokeReview} Quote{pendingBespokeReview > 1 ? 's' : ''} Pending
+                            </span>
+                        )}
+                    </div>
+                    <span className="text-[10px] font-mono text-gray-500">
+                        Included in Net Revenue &amp; GST CSV
+                    </span>
+                </div>
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="p-3.5 rounded-xl bg-[#050505] border border-[#D4AF37]/20">
+                        <p className="text-[9px] font-black uppercase tracking-[0.18em] text-gray-500">
+                            Period Bespoke Revenue
+                        </p>
+                        <p className="text-xl font-black text-[#FCF6BA] font-mono mt-1">
+                            ₹{Number(bm.periodPaidRevenue || 0).toLocaleString('en-IN')}
+                        </p>
+                        <p className="text-[10px] text-gray-400 font-bold mt-0.5">
+                            {bm.periodPaidCount || 0} paid in selected range
+                        </p>
+                    </div>
+
+                    <div
+                        className={`p-3.5 rounded-xl bg-[#050505] border ${
+                            pendingBespokeReview > 0
+                                ? 'border-amber-500/40'
+                                : 'border-white/10'
+                        }`}
+                    >
+                        <p className="text-[9px] font-black uppercase tracking-[0.18em] text-gray-500">
+                            Needs Quote Review
+                        </p>
+                        <p
+                            className={`text-xl font-black font-mono mt-1 ${
+                                pendingBespokeReview > 0 ? 'text-amber-300' : 'text-white'
+                            }`}
+                        >
+                            {pendingBespokeReview}
+                        </p>
+                        <p className="text-[10px] text-gray-500 font-bold mt-0.5">
+                            Pending / Reviewing
+                        </p>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-[#050505] border border-white/10">
+                        <p className="text-[9px] font-black uppercase tracking-[0.18em] text-gray-500">
+                            Awaiting Payment
+                        </p>
+                        <p className="text-xl font-black text-blue-300 font-mono mt-1">
+                            {bm.awaitingPaymentCount || 0}
+                        </p>
+                        <p className="text-[10px] text-gray-500 font-bold mt-0.5">
+                            Approved quotes unpaid
+                        </p>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-[#050505] border border-green-500/20">
+                        <p className="text-[9px] font-black uppercase tracking-[0.18em] text-gray-500">
+                            Lifetime Bespoke Paid
+                        </p>
+                        <p className="text-xl font-black text-green-400 font-mono mt-1">
+                            ₹{Number(bm.lifetimePaidRevenue || 0).toLocaleString('en-IN')}
+                        </p>
+                        <p className="text-[10px] text-gray-400 font-bold mt-0.5">
+                            {bm.lifetimePaidCount || 0} paid of {bm.totalRequests || 0} total
+                        </p>
+                    </div>
+                </div>
+            </div>
+
             {/* ROW 3: REVENUE GRAPH + PAYMENT MIX & TOP STATES */}
             <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-8">
                 {/* REVENUE TRAJECTORY CHART */}
@@ -604,7 +688,7 @@ const AdminDashboard = () => {
                                 Revenue Trajectory
                             </h3>
                             <p className="text-[10px] text-gray-500 uppercase font-black tracking-widest mt-0.5">
-                                Excludes Cancelled, RTO, Refunded &amp; Unpaid Online Drops
+                                Standard + Paid Bespoke • Excludes Cancelled, RTO &amp; Unpaid Drops
                             </p>
                         </div>
                         <span className="text-[10px] font-mono text-[#D4AF37] bg-[#D4AF37]/10 border border-[#D4AF37]/25 px-2.5 py-1 rounded">
@@ -782,8 +866,9 @@ const AdminDashboard = () => {
                             1-Click GST Sales Register Export (CSV / Excel)
                         </h3>
                         <p className="text-xs text-gray-400 mt-1">
-                            Auto-splits Intra-State (CGST + SGST) vs. Inter-State (IGST), excludes
-                            RTO/Cancelled by default, and shields Excel against formula exploits.
+                            Includes Standard &amp; Paid Bespoke invoices, auto-splits Intra-State
+                            (CGST + SGST) vs. Inter-State (IGST), excludes RTO/Cancelled by default,
+                            and shields Excel against formula exploits.
                         </p>
                     </div>
                     <div className="flex items-center gap-4 bg-[#050505] border border-white/10 rounded-xl px-4 py-3 shrink-0">
