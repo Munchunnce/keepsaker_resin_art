@@ -1,58 +1,72 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, useLocation, Link } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { verifyAuthStatus } from './features/auth/authSlice';
 import { fetchCart } from './features/cart/cartSlice';
 import toast, { Toaster } from 'react-hot-toast';
 
-// 1. PAGES & COMPONENTS
+// 1. EAGER CORE STOREFRONT (Instant First Paint)
 import Navbar from './components/layout/Navbar.jsx';
-import ProtectedRoute from './routes/ProtectedRoutes.jsx';
-import Login from './pages/Login.jsx';
-import Register from './pages/Register.jsx';
-import Home from './pages/Home.jsx';
-import SingleProduct from './pages/SingleProduct.jsx';
-import Cart from './pages/Cart.jsx';
-import Checkout from './pages/Checkout.jsx';
-import MyOrders from './pages/MyOrders.jsx';
-import AdminDashboard from './pages/admin/AdminDashboard.jsx';
-import AdminLayout from './components/layout/AdminLayout.jsx';
-import AdminOrders from './pages/admin/AdminOrders.jsx';
-import AdminProducts from './pages/admin/AdminProducts.jsx';
-import AdminProductForm from './pages/admin/AdminProductForm.jsx';
-import AdminCoupons from './pages/admin/AdminCoupons.jsx';
 import Footer from './pages/Footer.jsx';
+import ProtectedRoute from './routes/ProtectedRoutes.jsx';
+import Home from './pages/Home.jsx';
 import Shop from './pages/Shop.jsx';
-import About from './pages/About.jsx';
-import CategoryProducts from './pages/CategoryProducts.jsx';
-import CategoryShowcase from './components/categoryShowcase/CategoryShowcase.jsx';
-import CustomArtRequest from './pages/CustomArtRequest.jsx';
-import AdminCustomRequests from './pages/admin/AdminCustomRequests.jsx';
-import AdminCategories from './pages/admin/AdminCategories.jsx';
-import ForgotPassword from './pages/ForgotPassword.jsx';
-import ResetPassword from './pages/ResetPassword.jsx';
-import LuxeResinPay from './pages/LuxeResinPay.jsx';
-import AdminWallets from './pages/admin/AdminWallets.jsx';
+import SingleProduct from './pages/SingleProduct.jsx';
 import { AdminEnglishGuard } from './components/LanguageSwitcher/LanguageSwitcher.jsx';
-import PrivacyPolicy from './pages/legal/PrivacyPolicy.jsx';
-import TermsAndConditions from './pages/legal/TermsAndConditions.jsx';
-import RefundPolicy from './pages/legal/RefundPolicy.jsx';
-import ShippingPolicy from './pages/legal/ShippingPolicy.jsx';
-import ContactUs from './pages/legal/ContactUs.jsx';
-import AdminCodSettings from './pages/admin/AdminCodSettings.jsx';
-import AdminDropoffRadar from './pages/admin/AdminDropoffRadar.jsx';
-import AdminCustomers from './pages/admin/AdminCustomers.jsx';
 
-// wishlist
+// 2. LAZY-LOADED CUSTOMER, AUTH & LEGAL PAGES (On-Demand Chunks)
+const Login = lazy(() => import('./pages/Login.jsx'));
+const Register = lazy(() => import('./pages/Register.jsx'));
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword.jsx'));
+const ResetPassword = lazy(() => import('./pages/ResetPassword.jsx'));
+const Cart = lazy(() => import('./pages/Cart.jsx'));
+const Checkout = lazy(() => import('./pages/Checkout.jsx'));
+const MyOrders = lazy(() => import('./pages/MyOrders.jsx'));
+const CustomArtRequest = lazy(() => import('./pages/CustomArtRequest.jsx'));
+const LuxeResinPay = lazy(() => import('./pages/LuxeResinPay.jsx'));
+const About = lazy(() => import('./pages/About.jsx'));
+const CategoryProducts = lazy(() => import('./pages/CategoryProducts.jsx'));
+const CategoryShowcase = lazy(() => import('./components/categoryShowcase/CategoryShowcase.jsx'));
+const Wishlist = lazy(() => import('./pages/Wishlist.jsx'));
+const SharedWishlist = lazy(() => import('./pages/SharedWishlist.jsx'));
+const PrivacyPolicy = lazy(() => import('./pages/legal/PrivacyPolicy.jsx'));
+const TermsAndConditions = lazy(() => import('./pages/legal/TermsAndConditions.jsx'));
+const RefundPolicy = lazy(() => import('./pages/legal/RefundPolicy.jsx'));
+const ShippingPolicy = lazy(() => import('./pages/legal/ShippingPolicy.jsx'));
+const ContactUs = lazy(() => import('./pages/legal/ContactUs.jsx'));
+
+// 3. LAZY-LOADED ADMIN VAULT (Never Downloaded by Regular Customers — Keeps Recharts Out of Main Bundle)
+const AdminLayout = lazy(() => import('./components/layout/AdminLayout.jsx'));
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard.jsx'));
+const AdminOrders = lazy(() => import('./pages/admin/AdminOrders.jsx'));
+const AdminProducts = lazy(() => import('./pages/admin/AdminProducts.jsx'));
+const AdminProductForm = lazy(() => import('./pages/admin/AdminProductForm.jsx'));
+const AdminCoupons = lazy(() => import('./pages/admin/AdminCoupons.jsx'));
+const AdminCustomRequests = lazy(() => import('./pages/admin/AdminCustomRequests.jsx'));
+const AdminCategories = lazy(() => import('./pages/admin/AdminCategories.jsx'));
+const AdminWallets = lazy(() => import('./pages/admin/AdminWallets.jsx'));
+const AdminCodSettings = lazy(() => import('./pages/admin/AdminCodSettings.jsx'));
+const AdminDropoffRadar = lazy(() => import('./pages/admin/AdminDropoffRadar.jsx'));
+const AdminCustomers = lazy(() => import('./pages/admin/AdminCustomers.jsx'));
+
+// Wishlist & Socket
 import { syncGuestWishlist, setWishlistLive } from './features/wishlist/wishlistSlice';
 import { createAuthenticatedSocket } from './utils/socket';
-import Wishlist from './pages/Wishlist.jsx';
-import SharedWishlist from './pages/SharedWishlist.jsx';
 
 // SEO Hook
 import { useSEO } from './hooks/useSEO';
 
 const GA_MEASUREMENT_ID = 'G-YQ3L2EVTBR';
+
+// Clean minimal Suspense loader during lazy chunk transitions
+const RouteLoader = () => (
+    <div className="min-h-[65vh] flex flex-col items-center justify-center gap-3 px-4 bg-[#050505]">
+        <div className="w-9 h-9 rounded-full border-2 border-[#D4AF37]/25 border-t-[#D4AF37] animate-spin" />
+        <p className="text-[10px] font-black uppercase tracking-[0.28em] text-[#D4AF37]">
+            Loading Vault...
+        </p>
+    </div>
+);
 
 // Har route change par page ko automatically top par scroll karega
 const ScrollToTop = () => {
@@ -92,15 +106,18 @@ const STATIC_ROUTE_SEO = {
     },
     '/shipping-policy': {
         title: 'Shipping Policy',
-        description: 'Learn about LuxeResin Art dispatch timelines, protective packaging, and pan-India delivery.',
+        description:
+            'Learn about LuxeResin Art dispatch timelines, protective packaging, and pan-India delivery.',
     },
     '/refund-policy': {
         title: 'Refund & Return Policy',
-        description: 'Read our return, damage replacement, and refund policy for handcrafted resin art orders.',
+        description:
+            'Read our return, damage replacement, and refund policy for handcrafted resin art orders.',
     },
     '/privacy-policy': {
         title: 'Privacy Policy',
-        description: 'How LuxeResin Art collects, uses, and protects your personal and order information.',
+        description:
+            'How LuxeResin Art collects, uses, and protects your personal and order information.',
     },
     '/terms-and-conditions': {
         title: 'Terms & Conditions',
@@ -290,58 +307,60 @@ function App() {
                 toastOptions={{ style: { background: '#333', color: '#fff', fontWeight: 'bold' } }}
             />
             <Navbar />
-            <Routes>
-                {/* PUBLIC ROUTES */}
-                <Route path="/" element={<Home />} />
-                <Route path="/products" element={<Shop />} />
-                <Route path="/product/:slug" element={<SingleProduct />} />
-                <Route path="/categories" element={<CategoryShowcase />} />
-                <Route path="/category/:slug" element={<CategoryProducts />} />
-                <Route path="/about" element={<About />} />
-                <Route path="/login" element={<Login />} />
-                <Route path="/register" element={<Register />} />
-                <Route path="/forgot-password" element={<ForgotPassword />} />
-                <Route path="/reset-password/:token" element={<ResetPassword />} />
-                <Route path="/privacy-policy" element={<PrivacyPolicy />} />
-                <Route path="/terms-and-conditions" element={<TermsAndConditions />} />
-                <Route path="/refund-policy" element={<RefundPolicy />} />
-                <Route path="/shipping-policy" element={<ShippingPolicy />} />
-                <Route path="/contact-us" element={<ContactUs />} />
-                <Route path="/wishlist" element={<Wishlist />} />
-                <Route path="/vault/:token" element={<SharedWishlist />} />
+            <Suspense fallback={<RouteLoader />}>
+                <Routes>
+                    {/* PUBLIC ROUTES */}
+                    <Route path="/" element={<Home />} />
+                    <Route path="/products" element={<Shop />} />
+                    <Route path="/product/:slug" element={<SingleProduct />} />
+                    <Route path="/categories" element={<CategoryShowcase />} />
+                    <Route path="/category/:slug" element={<CategoryProducts />} />
+                    <Route path="/about" element={<About />} />
+                    <Route path="/login" element={<Login />} />
+                    <Route path="/register" element={<Register />} />
+                    <Route path="/forgot-password" element={<ForgotPassword />} />
+                    <Route path="/reset-password/:token" element={<ResetPassword />} />
+                    <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+                    <Route path="/terms-and-conditions" element={<TermsAndConditions />} />
+                    <Route path="/refund-policy" element={<RefundPolicy />} />
+                    <Route path="/shipping-policy" element={<ShippingPolicy />} />
+                    <Route path="/contact-us" element={<ContactUs />} />
+                    <Route path="/wishlist" element={<Wishlist />} />
+                    <Route path="/vault/:token" element={<SharedWishlist />} />
 
-                {/* PROTECTED ROUTES */}
-                <Route element={<ProtectedRoute />}>
-                    <Route path="/cart" element={<Cart />} />
-                    <Route path="/checkout" element={<Checkout />} />
-                    <Route path="/my-orders" element={<MyOrders />} />
-                    <Route path="/custom-art" element={<CustomArtRequest />} />
-                    <Route path="/luxeresin-pay" element={<LuxeResinPay user={user} />} />
-                </Route>
-
-                {/* ADMIN ONLY ROUTES */}
-                <Route element={<ProtectedRoute allowedRoles={['Admin', 'admin']} />}>
-                    <Route element={<AdminLayout />}>
-                        <Route path="/admin/dashboard" element={<AdminDashboard />} />
-                        <Route path="/admin/orders" element={<AdminOrders />} />
-                        <Route path="/admin/cod-settings" element={<AdminCodSettings />} />
-                        <Route path="/admin/products" element={<AdminProducts />} />
-                        <Route path="/admin/products/new" element={<AdminProductForm />} />
-                        <Route path="/admin/categories" element={<AdminCategories />} />
-                        <Route path="/admin/coupons" element={<AdminCoupons />} />
-                        <Route path="/admin/custom-requests" element={<AdminCustomRequests />} />
-                        <Route path="/admin/wallets" element={<AdminWallets />} />
-                        <Route path="/admin/dropoff-radar" element={<AdminDropoffRadar />} />
-                        <Route
-                            path="/admin/customers"
-                            element={<AdminCustomers socket={activeSocket} />}
-                        />
+                    {/* PROTECTED ROUTES */}
+                    <Route element={<ProtectedRoute />}>
+                        <Route path="/cart" element={<Cart />} />
+                        <Route path="/checkout" element={<Checkout />} />
+                        <Route path="/my-orders" element={<MyOrders />} />
+                        <Route path="/custom-art" element={<CustomArtRequest />} />
+                        <Route path="/luxeresin-pay" element={<LuxeResinPay user={user} />} />
                     </Route>
-                </Route>
 
-                {/* 404 CATCH-ALL */}
-                <Route path="*" element={<NotFound />} />
-            </Routes>
+                    {/* ADMIN ONLY ROUTES */}
+                    <Route element={<ProtectedRoute allowedRoles={['Admin', 'admin']} />}>
+                        <Route element={<AdminLayout />}>
+                            <Route path="/admin/dashboard" element={<AdminDashboard />} />
+                            <Route path="/admin/orders" element={<AdminOrders />} />
+                            <Route path="/admin/cod-settings" element={<AdminCodSettings />} />
+                            <Route path="/admin/products" element={<AdminProducts />} />
+                            <Route path="/admin/products/new" element={<AdminProductForm />} />
+                            <Route path="/admin/categories" element={<AdminCategories />} />
+                            <Route path="/admin/coupons" element={<AdminCoupons />} />
+                            <Route path="/admin/custom-requests" element={<AdminCustomRequests />} />
+                            <Route path="/admin/wallets" element={<AdminWallets />} />
+                            <Route path="/admin/dropoff-radar" element={<AdminDropoffRadar />} />
+                            <Route
+                                path="/admin/customers"
+                                element={<AdminCustomers socket={activeSocket} />}
+                            />
+                        </Route>
+                    </Route>
+
+                    {/* 404 CATCH-ALL */}
+                    <Route path="*" element={<NotFound />} />
+                </Routes>
+            </Suspense>
             <Footer />
         </Router>
     );
