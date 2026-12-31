@@ -11,6 +11,10 @@ import {
     updateCustomArtLive,
 } from '../../features/customArt/customArtSlice';
 import { createAuthenticatedSocket } from '../../utils/socket';
+import {
+    canDownloadBespokeInvoice,
+    downloadBespokeInvoicePdf,
+} from '../../utils/downloadInvoice';
 import toast from 'react-hot-toast';
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
@@ -94,6 +98,7 @@ const BespokeRequestCard = ({
     const [wipCaption, setWipCaption] = useState('');
     const [uploadingWip, setUploadingWip] = useState(false);
     const [deletingPhotoId, setDeletingPhotoId] = useState(null);
+    const [downloadingInvoice, setDownloadingInvoice] = useState(false);
 
     const wipPhotos = Array.isArray(req.wipPhotos) ? req.wipPhotos : [];
     const selectedAddons = Array.isArray(req.selectedAddons) ? req.selectedAddons : [];
@@ -181,6 +186,19 @@ const BespokeRequestCard = ({
         const ok = await onUploadWip(req._id, formData);
         setUploadingWip(false);
         if (ok) setWipCaption('');
+    };
+
+    const handleDownloadBespokeInvoice = async () => {
+        if (!req?._id || downloadingInvoice) return;
+        try {
+            setDownloadingInvoice(true);
+            await downloadBespokeInvoicePdf(req);
+            toast.success('Bespoke Invoice PDF downloaded! 📄');
+        } catch (err) {
+            toast.error(getErrorMessage(err, 'Failed to download invoice PDF.'));
+        } finally {
+            setDownloadingInvoice(false);
+        }
     };
 
     const handleRemoveWip = async (photoId) => {
@@ -467,8 +485,20 @@ const BespokeRequestCard = ({
                                     <span>Balance Due:</span>
                                     <span className="text-emerald-400 font-mono">
                                         ₹{Math.max(0, effectiveTotal - paidAmount).toLocaleString('en-IN')}
-                                    </span>
+                                    </span> 
                                 </p>
+                                {canDownloadBespokeInvoice(req) && (
+                                    <button
+                                        type="button"
+                                        disabled={downloadingInvoice}
+                                        onClick={handleDownloadBespokeInvoice}
+                                        className="w-full mt-2 py-2 px-3 rounded-lg bg-[#D4AF37]/15 hover:bg-[#D4AF37] text-[#D4AF37] hover:text-black border border-[#D4AF37]/40 text-[10px] font-black uppercase tracking-widest transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                        {downloadingInvoice
+                                            ? 'Generating PDF...'
+                                            : '📄 Download Bespoke Invoice PDF'}
+                                    </button>
+                                )}
                             </div>
                         ) : (
                             <div className="bg-[#111] border border-white/5 rounded-xl p-3.5 mb-4 text-center">

@@ -16,7 +16,7 @@ import WalletPinModal from '../components/wallet/WalletPinModal';
 import toast from 'react-hot-toast';
 import { createAuthenticatedSocket } from '../utils/socket';
 import { loadRazorpayScript } from '../utils/loadRazorpay';
-import { canDownloadOrderInvoice, downloadOrderInvoicePdf } from '../utils/downloadInvoice';
+import { canDownloadOrderInvoice, downloadOrderInvoicePdf, canDownloadBespokeInvoice, downloadBespokeInvoicePdf } from '../utils/downloadInvoice';
 
 // STANDARD ORDER LIVE STEPS
 const STANDARD_STEPS = [
@@ -432,6 +432,20 @@ const MyOrders = () => {
             toast.success('Invoice PDF downloaded! 📄');
         } catch (error) {
             toast.error(getErrorMessage(error, 'Failed to download invoice PDF.'));
+        } finally {
+            setDownloadingInvoiceId(null);
+        }
+    };
+
+    // PDF Download
+    const handleDownloadBespokeInvoice = async (req) => {
+        if (!req?._id || downloadingInvoiceId) return;
+        try {
+            setDownloadingInvoiceId(req._id);
+            await downloadBespokeInvoicePdf(req);
+            toast.success('Bespoke Invoice PDF downloaded! 📄');
+        } catch (error) {
+            toast.error(getErrorMessage(error, 'Failed to download bespoke invoice PDF.'));
         } finally {
             setDownloadingInvoiceId(null);
         }
@@ -1661,6 +1675,25 @@ const MyOrders = () => {
                                                                     Now
                                                                 </button>
                                                             )}
+
+                                                            {canDownloadBespokeInvoice(req) && (
+                                                            <button
+                                                                type="button"
+                                                                disabled={
+                                                                    downloadingInvoiceId === req._id
+                                                                }
+                                                                onClick={() =>
+                                                                    handleDownloadBespokeInvoice(
+                                                                        req
+                                                                    )
+                                                                }
+                                                                className="px-4 py-2 text-[10px] font-black uppercase tracking-[0.16em] text-[#1B4B9C] bg-[#E5EFFA] hover:bg-[#2B5CA8] hover:text-[#FFFDFB] border border-[#2B5CA8]/25 rounded-full transition-all cursor-pointer disabled:opacity-45"
+                                                            >
+                                                                {downloadingInvoiceId === req._id
+                                                                    ? 'Generating PDF...'
+                                                                    : '📄 Download Invoice'}
+                                                            </button>
+                                                        )}
 
                                                         {/* WITHDRAW UNPAID QUOTE BUTTON */}
                                                         {canWithdraw && (

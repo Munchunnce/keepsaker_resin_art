@@ -188,6 +188,7 @@ router.post("/custom-art/:id/pay-wallet", auth, walletSensitiveLimiter, customAr
 
 router.get("/admin/custom-art/config", auth, admin, bespokeConfigController.getAdminConfig);
 router.put("/admin/custom-art/config", auth, admin, bespokeConfigController.updateAdminConfig);
+router.get("/custom-art/:id/invoice", auth, invoiceRateLimiter, invoiceController.downloadBespokeInvoice);
 router.get("/admin/custom-art", auth, admin, customArtController.getAllRequests);
 router.put("/admin/custom-art/:id", auth, admin, customArtController.updateRequest);
 router.patch("/admin/custom-art/:id/shipment", auth, admin, customArtController.updateShipment);

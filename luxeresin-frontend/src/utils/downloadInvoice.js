@@ -31,24 +31,9 @@ const parseBlobErrorMessage = async (error) => {
     );
 };
 
-// Matches backend compliance guard (no invoice on Cancelled or Unpaid Online orders)
-export const canDownloadOrderInvoice = (order) => {
-    if (!order?._id) return false;
-    if (['CANCELLED', 'RTO'].includes(order.orderStatus)) return false;
-    if (order.paymentStatus === 'FAILED') return false;
-    if (order.paymentMethod === 'ONLINE' && order.paymentStatus !== 'COMPLETED') {
-        return false;
-    }
-    return true;
-};
-
-export const downloadOrderInvoicePdf = async (order) => {
-    if (!order?._id) {
-        throw new Error('Invalid order reference.');
-    }
-
+const fetchAndSavePdf = async ({ endpoint, fallbackName }) => {
     try {
-        const response = await axiosInstance.get(`/order/${order._id}/invoice`, {
+        const response = await axiosInstance.get(endpoint, {
             responseType: 'blob',
             headers: { Accept: 'application/pdf' },
         });
@@ -68,12 +53,6 @@ export const downloadOrderInvoicePdf = async (order) => {
                 throw parseErr;
             }
         }
-
-        const shortId = String(order._id).slice(-8).toUpperCase();
-        const safeInv = order.invoiceNumber
-            ? String(order.invoiceNumber).replace(/[^A-Za-z0-9_-]/g, '')
-            : `ORD-${shortId}`;
-        const fallbackName = `LuxeResin-Invoice-${safeInv}.pdf`;
 
         const fileName = extractFilename(
             response.headers?.['content-disposition'],
@@ -99,4 +78,58 @@ export const downloadOrderInvoicePdf = async (order) => {
         const message = await parseBlobErrorMessage(error);
         throw new Error(message, { cause: error });
     }
+};
+
+// Standard Orders: 100% aligned with backend invoiceController guards
+export const canDownloadOrderInvoice = (order) => {
+    if (!order?._id) return false;
+    if (['CANCELLED', 'RTO'].includes(order.orderStatus)) return false;
+    if (['FAILED', 'REFUNDED'].includes(order.paymentStatus)) return false;
+    if (
+        (order.paymentMethod === 'ONLINE' || order.paymentMethod === 'LUXERESIN_PAY') &&
+        order.paymentStatus !== 'COMPLETED'
+    ) {
+        return false;
+    }
+    return true;
+};
+
+export const downloadOrderInvoicePdf = async (order) => {
+    if (!order?._id) {
+        throw new Error('Invalid order reference.');
+    }
+
+    const shortId = String(order._id).slice(-8).toUpperCase();
+    const safeInv = order.invoiceNumber
+        ? String(order.invoiceNumber).replace(/[^A-Za-z0-9_-]/g, '')
+        : `ORD-${shortId}`;
+
+    return fetchAndSavePdf({
+        endpoint: `/order/${order._id}/invoice`,
+        fallbackName: `LuxeResin-Invoice-${safeInv}.pdf`,
+    });
+};
+
+// Paid Bespoke Commissions: Strict Paid-Only Guard (matches backend downloadBespokeInvoice)
+export const canDownloadBespokeInvoice = (request) => {
+    if (!request?._id) return false;
+    if (['CANCELLED', 'REJECTED'].includes(request.status)) return false;
+    if (request.paymentStatus !== 'COMPLETED') return false;
+    return true;
+};
+
+export const downloadBespokeInvoicePdf = async (request) => {
+    if (!request?._id) {
+        throw new Error('Invalid bespoke commission reference.');
+    }
+
+    const shortId = String(request._id).slice(-8).toUpperCase();
+    const safeInv = request.invoiceNumber
+        ? String(request.invoiceNumber).replace(/[^A-Za-z0-9_-]/g, '')
+        : `BSP-${shortId}`;
+
+    return fetchAndSavePdf({
+        endpoint: `/custom-art/${request._id}/invoice`,
+        fallbackName: `LuxeResin-Bespoke-Invoice-${safeInv}.pdf`,
+    });
 };

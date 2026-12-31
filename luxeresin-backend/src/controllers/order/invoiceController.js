@@ -1,12 +1,12 @@
 import mongoose from 'mongoose';
-import { Order, Counter } from '../../models/index.js';
+import { Order, CustomArtRequest, Counter } from '../../models/index.js';
 import CustomErrorHandler from '../../services/CustomErrorHandler.js';
-import { streamInvoicePdf } from '../../utils/invoicePdfStream.js';
+import { streamInvoicePdf, streamBespokeInvoicePdf } from '../../utils/invoicePdfStream.js';
 
-// Single-flight lock so parallel clicks on an unnumbered legacy/Razorpay order never double-allocate a sequence
+// Single-flight lock (prefixed by domain so Order & Bespoke IDs never collide)
 const inflightInvoiceLocks = new Map();
 
-const ensureInvoiceNumber = async (order) => {
+const ensureOrderInvoiceNumber = async (order) => {
     if (order.invoiceNumber) {
         return {
             invoiceNumber: order.invoiceNumber,
@@ -14,13 +14,12 @@ const ensureInvoiceNumber = async (order) => {
         };
     }
 
-    const orderKey = String(order._id);
-    if (inflightInvoiceLocks.has(orderKey)) {
-        return inflightInvoiceLocks.get(orderKey);
+    const lockKey = `order:${String(order._id)}`;
+    if (inflightInvoiceLocks.has(lockKey)) {
+        return inflightInvoiceLocks.get(lockKey);
     }
 
     const promise = (async () => {
-        // Re-check fresh DB state inside lock
         const fresh = await Order.findById(order._id)
             .select('invoiceNumber invoiceGeneratedAt createdAt orderStatus')
             .lean()
@@ -77,7 +76,6 @@ const ensureInvoiceNumber = async (order) => {
             };
         }
 
-        // Another worker assigned it first or order was concurrently cancelled
         const winner = await Order.findById(order._id)
             .select('invoiceNumber invoiceGeneratedAt orderStatus')
             .lean()
@@ -95,16 +93,120 @@ const ensureInvoiceNumber = async (order) => {
         };
     })();
 
-    inflightInvoiceLocks.set(orderKey, promise);
+    inflightInvoiceLocks.set(lockKey, promise);
     try {
         return await promise;
     } finally {
-        inflightInvoiceLocks.delete(orderKey);
+        inflightInvoiceLocks.delete(lockKey);
+    }
+};
+
+const ensureBespokeInvoiceNumber = async (request) => {
+    if (request.invoiceNumber) {
+        return {
+            invoiceNumber: request.invoiceNumber,
+            invoiceGeneratedAt:
+                request.invoiceGeneratedAt || request.paidAt || request.createdAt,
+        };
+    }
+
+    const lockKey = `bespoke:${String(request._id)}`;
+    if (inflightInvoiceLocks.has(lockKey)) {
+        return inflightInvoiceLocks.get(lockKey);
+    }
+
+    const promise = (async () => {
+        const fresh = await CustomArtRequest.findById(request._id)
+            .select('invoiceNumber invoiceGeneratedAt paidAt createdAt status paymentStatus')
+            .lean()
+            .maxTimeMS(2500);
+
+        if (!fresh) {
+            throw CustomErrorHandler.notFound('Custom art request not found.');
+        }
+
+        if (
+            ['CANCELLED', 'REJECTED'].includes(fresh.status) ||
+            fresh.paymentStatus !== 'COMPLETED'
+        ) {
+            throw CustomErrorHandler.badRequest(
+                'Invoice is only available for confirmed, fully paid bespoke commissions.'
+            );
+        }
+
+        if (fresh.invoiceNumber) {
+            return {
+                invoiceNumber: fresh.invoiceNumber,
+                invoiceGeneratedAt:
+                    fresh.invoiceGeneratedAt || fresh.paidAt || fresh.createdAt,
+            };
+        }
+
+        const nextInvoiceNumber = await Counter.getNextInvoiceNumber({
+            date: fresh.paidAt || fresh.createdAt || new Date(),
+        });
+        const generatedAt = new Date();
+
+        const updated = await CustomArtRequest.findOneAndUpdate(
+            {
+                _id: request._id,
+                paymentStatus: 'COMPLETED',
+                status: { $nin: ['CANCELLED', 'REJECTED'] },
+                $or: [
+                    { invoiceNumber: { $exists: false } },
+                    { invoiceNumber: null },
+                    { invoiceNumber: '' },
+                ],
+            },
+            {
+                $set: {
+                    invoiceNumber: nextInvoiceNumber,
+                    invoiceGeneratedAt: generatedAt,
+                },
+            },
+            { returnDocument: 'after' }
+        )
+            .select('invoiceNumber invoiceGeneratedAt')
+            .lean()
+            .maxTimeMS(2500);
+
+        if (updated?.invoiceNumber) {
+            return {
+                invoiceNumber: updated.invoiceNumber,
+                invoiceGeneratedAt: updated.invoiceGeneratedAt || generatedAt,
+            };
+        }
+
+        const winner = await CustomArtRequest.findById(request._id)
+            .select('invoiceNumber invoiceGeneratedAt status paymentStatus')
+            .lean()
+            .maxTimeMS(2500);
+
+        if (
+            ['CANCELLED', 'REJECTED'].includes(winner?.status) ||
+            winner?.paymentStatus !== 'COMPLETED'
+        ) {
+            throw CustomErrorHandler.badRequest(
+                'Invoice is only available for confirmed, fully paid bespoke commissions.'
+            );
+        }
+
+        return {
+            invoiceNumber: winner?.invoiceNumber || nextInvoiceNumber,
+            invoiceGeneratedAt: winner?.invoiceGeneratedAt || generatedAt,
+        };
+    })();
+
+    inflightInvoiceLocks.set(lockKey, promise);
+    try {
+        return await promise;
+    } finally {
+        inflightInvoiceLocks.delete(lockKey);
     }
 };
 
 const invoiceController = {
-    // GET /api/order/:id/invoice (Owner Customer OR Admin — IDOR Protected)
+    // 1. GET /api/order/:id/invoice (Owner Customer OR Admin — IDOR Protected)
     async downloadOrderInvoice(req, res, next) {
         try {
             const { id } = req.params;
@@ -121,7 +223,7 @@ const invoiceController = {
                 return next(CustomErrorHandler.notFound('Order not found.'));
             }
 
-            // IDOR Security Check: Only order owner or Admin allowed (fail-closed)
+            // Fail-closed IDOR Check
             const isAdmin = String(req.user?.role || '').toLowerCase() === 'admin';
             const ownerId = order.user?._id?.toString() || order.user?.toString();
             const requesterId = req.user?._id?.toString() || req.user?.id?.toString();
@@ -132,13 +234,12 @@ const invoiceController = {
                 );
             }
 
-            // Business Compliance Guards: No valid invoice on Cancelled, RTO, Refunded, or Unpaid Prepaid orders
+            // Business Compliance Guards
             if (order.orderStatus === 'CANCELLED') {
                 return next(
                     CustomErrorHandler.badRequest('Invoice is not available for cancelled orders.')
                 );
             }
-
             if (order.orderStatus === 'RTO') {
                 return next(
                     CustomErrorHandler.badRequest(
@@ -146,7 +247,6 @@ const invoiceController = {
                     )
                 );
             }
-
             if (order.paymentStatus === 'FAILED') {
                 return next(
                     CustomErrorHandler.badRequest(
@@ -154,15 +254,11 @@ const invoiceController = {
                     )
                 );
             }
-
             if (order.paymentStatus === 'REFUNDED') {
                 return next(
-                    CustomErrorHandler.badRequest(
-                        'Invoice is not available for refunded orders.'
-                    )
+                    CustomErrorHandler.badRequest('Invoice is not available for refunded orders.')
                 );
             }
-
             if (
                 (order.paymentMethod === 'ONLINE' || order.paymentMethod === 'LUXERESIN_PAY') &&
                 order.paymentStatus !== 'COMPLETED'
@@ -174,21 +270,84 @@ const invoiceController = {
                 );
             }
 
-            // Ensure GST-compliant sequential invoice number exists
-            const invoiceMeta = await ensureInvoiceNumber(order);
+            const invoiceMeta = await ensureOrderInvoiceNumber(order);
             const enrichedOrder = {
                 ...order,
                 invoiceNumber: invoiceMeta.invoiceNumber,
                 invoiceGeneratedAt: invoiceMeta.invoiceGeneratedAt,
             };
 
-            // Private PII Cache Guard (shared browser/proxy par invoice cache na ho)
-            res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-            res.setHeader('Pragma', 'no-cache');
-            res.setHeader('Expires', '0');
+            return streamInvoicePdf(enrichedOrder, res);
+        } catch (err) {
+            if (res.headersSent) {
+                if (!res.writableEnded) res.end();
+                return undefined;
+            }
+            return next(err);
+        }
+    },
 
-            // Zero-buffer PDF stream directly to HTTP response
-            return await streamInvoicePdf(enrichedOrder, res);
+    // 2. GET /api/custom-art/:id/invoice (Owner Customer OR Admin — Paid Bespoke Only)
+    async downloadBespokeInvoice(req, res, next) {
+        try {
+            const { id } = req.params;
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                return next(CustomErrorHandler.badRequest('Invalid custom art request ID format.'));
+            }
+
+            const request = await CustomArtRequest.findById(id)
+                .populate('user', 'full_name name email')
+                .lean()
+                .maxTimeMS(3500);
+
+            if (!request) {
+                return next(CustomErrorHandler.notFound('Custom art request not found.'));
+            }
+
+            // Fail-closed IDOR Check
+            const isAdmin = String(req.user?.role || '').toLowerCase() === 'admin';
+            const ownerId = request.user?._id?.toString() || request.user?.toString();
+            const requesterId = req.user?._id?.toString() || req.user?.id?.toString();
+
+            if (!isAdmin && (!ownerId || !requesterId || ownerId !== requesterId)) {
+                return next(
+                    CustomErrorHandler.forbidden(
+                        'You are not authorized to access this bespoke invoice.'
+                    )
+                );
+            }
+
+            // Strict Paid-Only Business Compliance Guards
+            if (['CANCELLED', 'REJECTED'].includes(request.status)) {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        'Invoice is not available for cancelled or rejected bespoke requests.'
+                    )
+                );
+            }
+            if (request.paymentStatus === 'FAILED' || request.paymentStatus === 'REFUNDED') {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        'Invoice is not available for failed or refunded bespoke payments.'
+                    )
+                );
+            }
+            if (request.paymentStatus !== 'COMPLETED') {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        'Invoice will be available once your 100% prepaid payment is confirmed.'
+                    )
+                );
+            }
+
+            const invoiceMeta = await ensureBespokeInvoiceNumber(request);
+            const enrichedRequest = {
+                ...request,
+                invoiceNumber: invoiceMeta.invoiceNumber,
+                invoiceGeneratedAt: invoiceMeta.invoiceGeneratedAt,
+            };
+
+            return streamBespokeInvoicePdf(enrichedRequest, res);
         } catch (err) {
             if (res.headersSent) {
                 if (!res.writableEnded) res.end();
