@@ -92,7 +92,10 @@ router.get("/admin/dashboard/gst-export", auth, admin, adminExportLimiter, dashb
 // ==========================================
 // 4. PRODUCT ROUTES
 // ==========================================
-router.post("/products", auth, admin, upload.single("image"), productController.store);
+router.post("/products", auth, admin, upload.fields([
+        { name: "images", maxCount: 5 },
+        { name: "image", maxCount: 1 },
+    ]), productController.store);
 router.get("/products", productController.index);
 router.get("/products/:slug", productController.show);
 router.put("/products/:id", auth, admin, productController.update);

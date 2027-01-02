@@ -1,9 +1,18 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { createProduct } from '../../features/products/productSlice';
 import axiosInstance from '../../services/axiosInstance';
 import toast from 'react-hot-toast';
+
+const MAX_IMAGES = 5;
+const MAX_IMAGE_SIZE_MB = 5;
+const ALLOWED_IMAGE_TYPES = new Set([
+    'image/jpeg',
+    'image/jpg',
+    'image/png',
+    'image/webp',
+]);
 
 const AdminProductForm = () => {
     const dispatch = useDispatch();
@@ -32,7 +41,9 @@ const AdminProductForm = () => {
         leadTimeDays: editProduct?.leadTimeDays ?? 7,
     });
 
-    const [image, setImage] = useState(null);
+    // Multi-image state: [{ id, file, previewUrl }]
+    const [selectedImages, setSelectedImages] = useState([]);
+    const selectedImagesRef = useRef([]);
 
     // Redux se aaye frozen objects ko shallow-clone kiya taaki edit par crash na ho
     const [sizes, setSizes] = useState(
@@ -54,13 +65,25 @@ const AdminProductForm = () => {
             : []
     );
 
+    useEffect(() => {
+        selectedImagesRef.current = selectedImages;
+    }, [selectedImages]);
+
+    // Revoke object URLs on unmount to avoid memory leaks
+    useEffect(() => {
+        return () => {
+            selectedImagesRef.current.forEach((item) => {
+                if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+            });
+        };
+    }, []);
+
     // 1. ACTIVE CATEGORIES FETCH KAREIN
     useEffect(() => {
         let isMounted = true;
 
         const fetchCats = async () => {
             try {
-                setCategoriesLoading(true);
                 const res = await axiosInstance.get('/categories');
                 if (!isMounted) return;
 
@@ -97,8 +120,62 @@ const AdminProductForm = () => {
         setFormData((prev) => ({ ...prev, [e.target.name]: e.target.value }));
     };
 
-    const handleImageChange = (e) => {
-        setImage(e.target.files?.[0] || null);
+    const handleImagesChange = (e) => {
+        const pickedFiles = Array.from(e.target.files || []);
+        e.target.value = '';
+        if (pickedFiles.length === 0) return;
+
+        const remainingSlots = MAX_IMAGES - selectedImages.length;
+        if (remainingSlots <= 0) {
+            toast.error(`Maximum ${MAX_IMAGES} images allowed per artifact.`);
+            return;
+        }
+
+        const validAdditions = [];
+        for (const file of pickedFiles) {
+            if (validAdditions.length >= remainingSlots) {
+                toast(`Only ${MAX_IMAGES} images max — extra files skipped.`, { icon: 'ℹ️' });
+                break;
+            }
+            if (!ALLOWED_IMAGE_TYPES.has(file.type.toLowerCase())) {
+                toast.error(`${file.name}: Only JPG, PNG, or WEBP allowed.`);
+                continue;
+            }
+            if (file.size > MAX_IMAGE_SIZE_MB * 1024 * 1024) {
+                toast.error(`${file.name}: Image must be under ${MAX_IMAGE_SIZE_MB}MB.`);
+                continue;
+            }
+
+            validAdditions.push({
+                id: `${file.name}-${file.size}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                file,
+                previewUrl: URL.createObjectURL(file),
+            });
+        }
+
+        if (validAdditions.length > 0) {
+            setSelectedImages((prev) => [...prev, ...validAdditions]);
+        }
+    };
+
+    const handleRemoveImage = (id) => {
+        setSelectedImages((prev) => {
+            const target = prev.find((img) => img.id === id);
+            if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+            return prev.filter((img) => img.id !== id);
+        });
+    };
+
+    const handleSetCoverImage = (index) => {
+        if (index <= 0) return;
+        setSelectedImages((prev) => {
+            if (index >= prev.length) return prev;
+            const next = [...prev];
+            const [picked] = next.splice(index, 1);
+            next.unshift(picked);
+            return next;
+        });
+        toast.success('Cover image updated! ⭐');
     };
 
     // Immutable updates (Redux frozen state crash se 100% safe)
@@ -121,6 +198,16 @@ const AdminProductForm = () => {
     const handleSubmit = async (e) => {
         e.preventDefault();
 
+        const basePriceNum = Number(formData.basePrice);
+        const discountPriceNum = Number(formData.discountPrice) || 0;
+
+        if (!basePriceNum || basePriceNum < 1) {
+            return toast.error('Please enter a valid Base Price.');
+        }
+        if (discountPriceNum > 0 && discountPriceNum >= basePriceNum) {
+            return toast.error('Discount Price must be strictly less than Base Price.');
+        }
+
         const normalizedSizes = sizes.map((s) => ({
             sizeLabel: String(s.sizeLabel || '').trim(),
             priceModifier: Number(s.priceModifier) || 0,
@@ -140,12 +227,15 @@ const AdminProductForm = () => {
                 const updatedData = {
                     name: formData.name.trim(),
                     description: formData.description.trim(),
-                    basePrice: Number(formData.basePrice),
-                    discountPrice: Number(formData.discountPrice) || 0,
+                    basePrice: basePriceNum,
+                    discountPrice: discountPriceNum,
                     discountPercentage: Number(formData.discountPercentage) || 0,
                     category: formData.category,
                     colors: formData.colors
-                        ? formData.colors.split(',').map((c) => c.trim()).filter(Boolean)
+                        ? formData.colors
+                              .split(',')
+                              .map((c) => c.trim())
+                              .filter(Boolean)
                         : [],
                     sizes: normalizedSizes,
                     addons: normalizedAddons,
@@ -164,9 +254,11 @@ const AdminProductForm = () => {
                 setIsUpdating(false);
             }
         }
-        // CREATE PRODUCT LOGIC (POST)
+        // CREATE PRODUCT LOGIC (POST — Multi-Image up to 5)
         else {
-            if (!image) return toast.error('Please upload a high-res image!');
+            if (selectedImages.length === 0) {
+                return toast.error('Please upload at least one high-res artifact image!');
+            }
             if (!formData.category) return toast.error('Category is required!');
 
             const data = new FormData();
@@ -177,7 +269,9 @@ const AdminProductForm = () => {
             data.append('basePrice', formData.basePrice);
 
             if (formData.discountPrice) data.append('discountPrice', formData.discountPrice);
-            if (formData.discountPercentage) data.append('discountPercentage', formData.discountPercentage);
+            if (formData.discountPercentage) {
+                data.append('discountPercentage', formData.discountPercentage);
+            }
             data.append('leadTimeDays', formData.leadTimeDays);
 
             const colorsArray = formData.colors
@@ -187,11 +281,19 @@ const AdminProductForm = () => {
             data.append('colors', JSON.stringify(colorsArray));
             data.append('sizes', JSON.stringify(normalizedSizes));
             data.append('addons', JSON.stringify(normalizedAddons));
-            data.append('image', image);
+
+            // Append all images in order (index 0 = Cover Image)
+            selectedImages.forEach((item) => {
+                data.append('images', item.file);
+            });
 
             try {
                 await dispatch(createProduct(data)).unwrap();
-                toast.success('Masterpiece added to Vault! 💎');
+                toast.success(
+                    `Masterpiece added to Vault with ${selectedImages.length} ${
+                        selectedImages.length === 1 ? 'photo' : 'photos'
+                    }! 💎`
+                );
                 navigate('/admin/products');
             } catch (error) {
                 toast.error(error || 'Failed to forge artifact');
@@ -200,6 +302,7 @@ const AdminProductForm = () => {
     };
 
     const isSubmitting = isEditMode ? isUpdating : loading;
+    const existingEditImages = Array.isArray(editProduct?.images) ? editProduct.images : [];
 
     return (
         <div className="max-w-5xl mx-auto py-10 px-4">
@@ -241,6 +344,7 @@ const AdminProductForm = () => {
                                 value={formData.name}
                                 onChange={handleChange}
                                 required
+                                maxLength={160}
                                 className="w-full bg-[#050505] border border-white/10 rounded-sm px-4 py-3 text-white focus:border-[#D4AF37]/50 font-bold outline-none"
                                 placeholder="Ocean Wave Clock"
                             />
@@ -276,7 +380,7 @@ const AdminProductForm = () => {
                 {/* SECTION 2: PRICING & INVENTORY */}
                 <div>
                     <h3 className="text-xs font-black text-[#D4AF37] uppercase tracking-widest mb-6 border-b border-white/10 pb-2">
-                        Pricing & Inventory
+                        Pricing &amp; Inventory
                     </h3>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                         <div className="space-y-2">
@@ -286,6 +390,7 @@ const AdminProductForm = () => {
                             <input
                                 type="number"
                                 name="basePrice"
+                                min="1"
                                 value={formData.basePrice}
                                 onChange={handleChange}
                                 required
@@ -300,6 +405,7 @@ const AdminProductForm = () => {
                             <input
                                 type="number"
                                 name="discountPrice"
+                                min="0"
                                 value={formData.discountPrice}
                                 onChange={handleChange}
                                 className="w-full bg-[#050505] border border-white/10 rounded-sm px-4 py-3 text-white font-bold outline-none"
@@ -313,6 +419,7 @@ const AdminProductForm = () => {
                             <input
                                 type="number"
                                 name="stock"
+                                min="0"
                                 value={formData.stock}
                                 onChange={handleChange}
                                 required
@@ -326,7 +433,7 @@ const AdminProductForm = () => {
                 {/* SECTION 3: ATTRIBUTES & TIMELINES */}
                 <div>
                     <h3 className="text-xs font-black text-[#D4AF37] uppercase tracking-widest mb-6 border-b border-white/10 pb-2">
-                        Attributes & Time
+                        Attributes &amp; Time
                     </h3>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
                         <div className="space-y-2">
@@ -349,6 +456,8 @@ const AdminProductForm = () => {
                             <input
                                 type="number"
                                 name="leadTimeDays"
+                                min="1"
+                                max="30"
                                 value={formData.leadTimeDays}
                                 onChange={handleChange}
                                 required
@@ -378,15 +487,20 @@ const AdminProductForm = () => {
                             <input
                                 type="text"
                                 value={size.sizeLabel}
-                                onChange={(e) => handleSizeChange(index, 'sizeLabel', e.target.value)}
+                                onChange={(e) =>
+                                    handleSizeChange(index, 'sizeLabel', e.target.value)
+                                }
                                 className="w-1/2 bg-[#050505] border border-white/10 rounded-sm px-4 py-3 text-white font-bold outline-none"
                                 placeholder="e.g. 14 Inches"
                                 required
                             />
                             <input
                                 type="number"
+                                min="0"
                                 value={size.priceModifier}
-                                onChange={(e) => handleSizeChange(index, 'priceModifier', e.target.value)}
+                                onChange={(e) =>
+                                    handleSizeChange(index, 'priceModifier', e.target.value)
+                                }
                                 className="w-1/3 bg-[#050505] border border-white/10 rounded-sm px-4 py-3 text-[#D4AF37] font-bold outline-none"
                                 placeholder="Extra Price (+0)"
                                 required
@@ -426,15 +540,20 @@ const AdminProductForm = () => {
                             <input
                                 type="text"
                                 value={addon.addonName}
-                                onChange={(e) => handleAddonChange(index, 'addonName', e.target.value)}
+                                onChange={(e) =>
+                                    handleAddonChange(index, 'addonName', e.target.value)
+                                }
                                 className="w-1/2 bg-[#050505] border border-white/10 rounded-sm px-4 py-3 text-white font-bold outline-none"
                                 placeholder="e.g. Gold Hands"
                                 required
                             />
                             <input
                                 type="number"
+                                min="0"
                                 value={addon.extraPrice}
-                                onChange={(e) => handleAddonChange(index, 'extraPrice', e.target.value)}
+                                onChange={(e) =>
+                                    handleAddonChange(index, 'extraPrice', e.target.value)
+                                }
                                 className="w-1/3 bg-[#050505] border border-white/10 rounded-sm px-4 py-3 text-[#D4AF37] font-bold outline-none"
                                 placeholder="Extra Price (+300)"
                                 required
@@ -450,7 +569,7 @@ const AdminProductForm = () => {
                     ))}
                 </div>
 
-                {/* SECTION 6: DESCRIPTION & MEDIA */}
+                {/* SECTION 6: DESCRIPTION & MULTI-IMAGE GALLERY */}
                 <div className="space-y-8">
                     <div className="space-y-2">
                         <label className="text-[10px] font-black text-gray-500 uppercase tracking-[0.2em]">
@@ -461,32 +580,113 @@ const AdminProductForm = () => {
                             value={formData.description}
                             onChange={handleChange}
                             required
-                            rows="3"
+                            rows="4"
                             className="w-full bg-[#050505] border border-white/10 rounded-sm px-4 py-3 text-white font-medium resize-none outline-none focus:border-[#D4AF37]/50"
                             placeholder="Premium handcrafted ocean resin..."
                         />
                     </div>
 
-                    {!isEditMode && (
-                        <div className="space-y-2">
-                            <label className="text-[10px] font-black text-gray-500 uppercase tracking-[0.2em]">
-                                High-Res Artifact Image
-                            </label>
-                            <div className="relative w-full bg-[#050505] border border-dashed border-white/20 rounded-sm px-4 py-8 text-center hover:border-[#D4AF37]/50 transition-colors cursor-pointer group">
-                                <input
-                                    type="file"
-                                    onChange={handleImageChange}
-                                    accept="image/*"
-                                    required
-                                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                                />
-                                <div className="text-gray-500 group-hover:text-[#D4AF37] transition-colors">
-                                    <span className="text-2xl block mb-2">📸</span>
-                                    <span className="text-xs font-bold uppercase tracking-widest">
-                                        {image ? image.name : 'Drop image here to forge'}
-                                    </span>
+                    {isEditMode ? (
+                        existingEditImages.length > 0 && (
+                            <div className="space-y-3">
+                                <label className="text-[10px] font-black text-gray-500 uppercase tracking-[0.2em]">
+                                    Current Vault Gallery ({existingEditImages.length})
+                                </label>
+                                <div className="grid grid-cols-3 sm:grid-cols-5 gap-3">
+                                    {existingEditImages.map((url, idx) => (
+                                        <div
+                                            key={`${url}-${idx}`}
+                                            className="relative aspect-square rounded-lg overflow-hidden border border-white/10 bg-[#050505]"
+                                        >
+                                            <img
+                                                src={url}
+                                                alt={`Artifact ${idx + 1}`}
+                                                className="w-full h-full object-cover"
+                                            />
+                                            {idx === 0 && (
+                                                <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#D4AF37] text-black text-[8px] font-black uppercase tracking-wider">
+                                                    Cover
+                                                </span>
+                                            )}
+                                        </div>
+                                    ))}
                                 </div>
                             </div>
+                        )
+                    ) : (
+                        <div className="space-y-4">
+                            <div className="flex items-center justify-between">
+                                <label className="text-[10px] font-black text-gray-500 uppercase tracking-[0.2em]">
+                                    High-Res Artifact Gallery ({selectedImages.length}/{MAX_IMAGES})
+                                </label>
+                                <span className="text-[10px] font-bold text-gray-500">
+                                    1st image = Cover • JPG / PNG / WEBP (Max {MAX_IMAGE_SIZE_MB}MB each)
+                                </span>
+                            </div>
+
+                            {selectedImages.length < MAX_IMAGES && (
+                                <div className="relative w-full bg-[#050505] border border-dashed border-white/20 rounded-sm px-4 py-8 text-center hover:border-[#D4AF37]/50 transition-colors cursor-pointer group">
+                                    <input
+                                        type="file"
+                                        multiple
+                                        onChange={handleImagesChange}
+                                        accept="image/jpeg,image/png,image/webp"
+                                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                                    />
+                                    <div className="text-gray-500 group-hover:text-[#D4AF37] transition-colors">
+                                        <span className="text-2xl block mb-2">📸</span>
+                                        <span className="text-xs font-bold uppercase tracking-widest block">
+                                            {selectedImages.length > 0
+                                                ? `Add more photos (${MAX_IMAGES - selectedImages.length} slots left)`
+                                                : `Select 1 to ${MAX_IMAGES} high-res images to forge`}
+                                        </span>
+                                    </div>
+                                </div>
+                            )}
+
+                            {selectedImages.length > 0 && (
+                                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
+                                    {selectedImages.map((item, idx) => (
+                                        <div
+                                            key={item.id}
+                                            className={`relative aspect-square rounded-lg overflow-hidden border bg-[#050505] group ${
+                                                idx === 0
+                                                    ? 'border-[#D4AF37] shadow-[0_0_14px_rgba(212,175,55,0.2)]'
+                                                    : 'border-white/15'
+                                            }`}
+                                        >
+                                            <img
+                                                src={item.previewUrl}
+                                                alt={`Preview ${idx + 1}`}
+                                                className="w-full h-full object-cover"
+                                            />
+
+                                            {idx === 0 ? (
+                                                <span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded bg-[#D4AF37] text-black text-[9px] font-black uppercase tracking-wider">
+                                                    Cover
+                                                </span>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleSetCoverImage(idx)}
+                                                    className="absolute bottom-1.5 left-1.5 right-1.5 py-1 rounded bg-black/80 hover:bg-[#D4AF37] text-[#D4AF37] hover:text-black text-[9px] font-black uppercase tracking-wider border border-[#D4AF37]/40 transition-colors cursor-pointer"
+                                                >
+                                                    Set Cover
+                                                </button>
+                                            )}
+
+                                            <button
+                                                type="button"
+                                                onClick={() => handleRemoveImage(item.id)}
+                                                title="Remove photo"
+                                                className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/80 hover:bg-red-600 text-white text-[10px] font-black flex items-center justify-center transition-colors cursor-pointer"
+                                            >
+                                                ✕
+                                            </button>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
                         </div>
                     )}
                 </div>
@@ -501,8 +701,8 @@ const AdminProductForm = () => {
                             ? 'Updating Vault...'
                             : 'Forging Artifact...'
                         : isEditMode
-                        ? 'Update Details'
-                        : 'Launch Masterpiece'}
+                          ? 'Update Details'
+                          : 'Launch Masterpiece'}
                 </button>
             </form>
         </div>

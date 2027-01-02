@@ -16,6 +16,14 @@ cloudinary.config({
     api_secret: CLOUDINARY_API_SECRET,
 });
 
+const MAX_PRODUCT_IMAGES = 5;
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+    'image/jpeg',
+    'image/jpg',
+    'image/png',
+    'image/webp',
+]);
+
 // ReDoS protection: user search string mein special regex characters escape karo
 const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -29,22 +37,65 @@ const safeJsonParse = (val, fallback = []) => {
     }
 };
 
+// Supports upload.array('images', 5), upload.fields(...), and legacy upload.single('image')
+const extractUploadedFiles = (req) => {
+    if (Array.isArray(req.files) && req.files.length > 0) {
+        return req.files;
+    }
+    if (req.files && typeof req.files === 'object') {
+        return [
+            ...(Array.isArray(req.files.images) ? req.files.images : []),
+            ...(Array.isArray(req.files.image) ? req.files.image : []),
+        ];
+    }
+    if (req.file) {
+        return [req.file];
+    }
+    return [];
+};
+
+const cleanupLocalFiles = (files = []) => {
+    for (const file of files) {
+        if (file?.path && fs.existsSync(file.path)) {
+            try {
+                fs.unlinkSync(file.path);
+            } catch {
+                // Ignore temp cleanup error
+            }
+        }
+    }
+};
+
 const productController = {
-    // 1. CREATE PRODUCT (Admin)
+    // 1. CREATE PRODUCT (Admin — Multi-Image up to 5 photos)
     async store(req, res, next) {
+        const uploadedFiles = extractUploadedFiles(req);
+        const uploadedPublicIds = [];
+
         try {
-            if (!req.file) {
+            if (uploadedFiles.length === 0) {
                 return next(
-                    CustomErrorHandler.badRequest('Artifact image is strictly required for the vault!')
+                    CustomErrorHandler.badRequest(
+                        'At least one artifact image is strictly required for the vault!'
+                    )
                 );
             }
 
-            const cloudResult = await cloudinary.uploader.upload(req.file.path, {
-                folder: 'luxeresin_artifacts',
-            });
+            if (uploadedFiles.length > MAX_PRODUCT_IMAGES) {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        `Maximum ${MAX_PRODUCT_IMAGES} images are allowed per artifact.`
+                    )
+                );
+            }
 
-            if (fs.existsSync(req.file.path)) {
-                fs.unlinkSync(req.file.path);
+            const invalidFile = uploadedFiles.find(
+                (f) => f.mimetype && !ALLOWED_IMAGE_MIME_TYPES.has(f.mimetype.toLowerCase())
+            );
+            if (invalidFile) {
+                return next(
+                    CustomErrorHandler.badRequest('Only JPG, PNG, and WEBP images are allowed.')
+                );
             }
 
             const stockNum = Math.max(0, Number(req.body.stock) || 0);
@@ -57,15 +108,14 @@ const productController = {
                 leadTimeDays: Number(req.body.leadTimeDays) || 7,
                 stock: stockNum,
                 inStock: stockNum > 0,
-                images: [cloudResult.secure_url],
                 colors: safeJsonParse(req.body.colors, []),
                 sizes: safeJsonParse(req.body.sizes, []),
                 addons: safeJsonParse(req.body.addons, []),
             };
 
             const productSchema = Joi.object({
-                name: Joi.string().trim().required().max(100),
-                description: Joi.string().required(),
+                name: Joi.string().trim().required().max(160),
+                description: Joi.string().trim().required(),
                 category: Joi.string()
                     .regex(/^[0-9a-fA-F]{24}$/)
                     .required()
@@ -75,7 +125,6 @@ const productController = {
                 basePrice: Joi.number().min(1).required(),
                 discountPrice: Joi.number().min(0).optional(),
                 discountPercentage: Joi.number().min(0).max(100).optional(),
-                images: Joi.array().items(Joi.string().uri()).min(1).required(),
                 colors: Joi.array().items(Joi.string().trim()).optional(),
                 sizes: Joi.array()
                     .items(
@@ -101,10 +150,44 @@ const productController = {
             const { error, value } = productSchema.validate(formattedBody);
             if (error) return next(error);
 
+            if (value.discountPrice > 0 && value.discountPrice >= value.basePrice) {
+                return next(
+                    CustomErrorHandler.badRequest(
+                        'Discount price must be strictly less than base price.'
+                    )
+                );
+            }
+
             const categoryExists = await Category.findById(value.category);
             if (!categoryExists) {
                 return next(CustomErrorHandler.notFound('Category not found!'));
             }
+
+            // Upload all validated images to Cloudinary in parallel (order preserved)
+            const cloudResults = await Promise.all(
+                uploadedFiles.map((file) =>
+                    cloudinary.uploader.upload(file.path, {
+                        folder: 'luxeresin_artifacts',
+                    })
+                )
+            );
+
+            for (const result of cloudResults) {
+                if (result?.public_id) {
+                    uploadedPublicIds.push(result.public_id);
+                }
+            }
+
+            const imageUrls = cloudResults.map((r) => r.secure_url);
+
+            const computedDiscountPct =
+                value.discountPercentage > 0
+                    ? value.discountPercentage
+                    : value.discountPrice > 0
+                      ? Math.round(
+                            ((value.basePrice - value.discountPrice) / value.basePrice) * 100
+                        )
+                      : 0;
 
             const baseSlug = value.name
                 .toLowerCase()
@@ -120,8 +203,8 @@ const productController = {
                 category: value.category,
                 basePrice: value.basePrice,
                 discountPrice: value.discountPrice || 0,
-                discountPercentage: value.discountPercentage || 0,
-                images: value.images,
+                discountPercentage: computedDiscountPct,
+                images: imageUrls,
                 colors: value.colors || [],
                 sizes: value.sizes || [],
                 addons: value.addons || [],
@@ -138,10 +221,15 @@ const productController = {
                 data: savedProduct,
             });
         } catch (err) {
-            if (req.file && fs.existsSync(req.file.path)) {
-                fs.unlinkSync(req.file.path);
+            // Rollback orphan Cloudinary images if DB save failed
+            if (uploadedPublicIds.length > 0) {
+                await Promise.allSettled(
+                    uploadedPublicIds.map((pid) => cloudinary.uploader.destroy(pid))
+                );
             }
             return next(err);
+        } finally {
+            cleanupLocalFiles(uploadedFiles);
         }
     },
 
@@ -239,8 +327,8 @@ const productController = {
             const { id } = req.params;
 
             const updateSchema = Joi.object({
-                name: Joi.string().trim().max(100),
-                description: Joi.string(),
+                name: Joi.string().trim().max(160),
+                description: Joi.string().trim(),
                 category: Joi.string().regex(/^[0-9a-fA-F]{24}$/),
                 basePrice: Joi.number().min(1),
                 discountPrice: Joi.number().min(0),
